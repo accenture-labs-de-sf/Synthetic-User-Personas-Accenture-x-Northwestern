@@ -52,11 +52,47 @@ const PRODUCTS = [
     ],
   },
 ];
-const PERSONAS = [
-  { id: "full_description", name: "Filomena Nguyen", variant: "Full biography", note: "Age, location, background, hobbies and goals" },
-  { id: "short_version_1", name: "Filomena Nguyen", variant: "Short bio with demographics", note: "Concise, keeps age and location" },
-  { id: "short_version_2", name: "Filomena Nguyen", variant: "Work and habits only", note: "No age, gender or location" },
+const PERSONAS = (DATA.persona_library && DATA.persona_library.entries) || [
+  { id: "full_description", person: "filomena", name: "Filomena Nguyen", uuid: "0ee14f548c2c48c99b6ed3d8369e194b", role: "30-year-old operations manager in Parsons, West Virginia", variant: "Full biography", variantId: "full_description", note: "Age, location, background, hobbies and goals" },
+  { id: "short_version_1", person: "filomena", name: "Filomena Nguyen", uuid: "0ee14f548c2c48c99b6ed3d8369e194b", role: "30-year-old operations manager in Parsons, West Virginia", variant: "Short bio with demographics", variantId: "short_version_1", note: "Concise, keeps age and location" },
+  { id: "short_version_2", person: "filomena", name: "Filomena Nguyen", uuid: "0ee14f548c2c48c99b6ed3d8369e194b", role: "30-year-old operations manager in Parsons, West Virginia", variant: "Work and habits only", variantId: "short_version_2", note: "No age, gender or location" },
 ];
+function personaById(id) {
+  return PERSONAS.find((p) => p.id === id) || { id, person: "", name: id, variant: id, variantId: id, note: "", role: "" };
+}
+function catalogPeople() {
+  const out = [];
+  PERSONAS.forEach((p) => { if (!out.some((x) => x.id === p.person)) out.push({ id: p.person, name: p.name, role: p.role }); });
+  return out;
+}
+function runsForPersona(personId) {
+  const ids = new Set(PERSONAS.filter((p) => p.person === personId).map((p) => p.id));
+  return Object.values(allRuns()).filter((r) => ids.has(r.cfg.persona));
+}
+function personaCoverage(personId) {
+  const expected = (DATA.persona_library && DATA.persona_library.matrix && DATA.persona_library.matrix.interviews_per_person) || 108;
+  const saved = runsForPersona(personId).filter((r) => (r.turns || []).some((t) => t.status === "done" && t.reply)).length;
+  return { saved, expected, pending: Math.max(0, expected - saved) };
+}
+function personaHasBaseline(personaId) {
+  return Object.values(allRuns()).some((r) => r.cfg.persona === personaId && r.cfg.arm === "baseline" && (r.turns || []).some((t) => t.status === "done" && t.reply));
+}
+function personaPendingNote(personId) {
+  const person = catalogPeople().find((p) => p.id === personId);
+  const cov = personaCoverage(personId);
+  if (!person || cov.pending === 0) return "";
+  const m = (DATA.persona_library && DATA.persona_library.matrix) || {};
+  const generated = cov.saved ? `${cov.saved} already saved. ` : "";
+  return `<div class="note" style="margin-top:12px"><b>${esc(person.name)}</b> uses the same interview matrix as the saved runs: ${m.products || 4} products, ${m.variants || 3} biography lengths, and ${m.conditions || 9} conditions (${cov.expected} interviews, ${m.answers_per_person || 756} answers). ${generated}${cov.pending} ${cov.pending === 1 ? "interview is" : "interviews are"} configured and not generated yet. Nothing here calls the model.</div>`;
+}
+function studyDisplayName(g) {
+  const p = personaById(g.cfg.persona);
+  const cyc = DATA.cycles[g.cfg.journey];
+  const bits = [productOf(g.cfg.product).short, cyc.short_title.replace(/^Cycle \d: /, ""), DETAIL[g.cfg.detail].name.toLowerCase()];
+  if (!(p.person === "filomena" && (p.variantId || p.id) === "full_description")) bits.push(p.variant.toLowerCase());
+  if (p.person && p.person !== "filomena") bits.unshift(p.name);
+  return bits.join(" · ");
+}
 const DETAIL = {
   brief: { name: "Brief cue", sub: "Two or three general behavior rules from the journey's averages." },
   detailed: { name: "Detailed cue", sub: "Adds conditional rules: friction drops, recovery, pacing and dominant emotions." },
@@ -167,10 +203,42 @@ const IMPL = [
     examples: ["Becomes more cheerful and relaxed instead.", "Stays mildly doubtful with no discernible shift.", "Becomes a little more frustrated, but less than the supplied shift calls for.", "Clearly becomes more frustrated while still addressing the product question."] },
 ];
 const ALL_CRIT = [...COMMON, ...IMPL];
+/* Judges that follow LLM-judge-rubric-and-instructions.docx (js/judge_rubric.js).
+   Each has its own review lane and its own Firestore document, so the earlier
+   Claude lane (llm:claude-opus-5-5-fast) is never overwritten and the main
+   workspace document stays under Firestore's 1 MiB limit. */
+const JUDGE_RUBRIC_VERSION = "llm-judge-rubric-2026-11-19";
+const JUDGE_ENDPOINT = "https://clc3650-2032-resource.services.ai.azure.com";
+const RUBRIC_JUDGES = [
+  { id: "claude2", key: "llm:claude-opus-5-5-fast:rubric2", name: "Claude (new rubric)", short: "Claude new", provider: "anthropic", model: "claude-opus-5-5-fast", shard: "judge-claude-rubric2" },
+  { id: "gpt2", key: "llm:gpt-6.1-sol:rubric2", name: "GPT-6.1 (new rubric)", short: "GPT new", provider: "openai-responses", model: "gpt-6.1-sol", shard: "judge-gpt-rubric2" },
+];
+const SHARD_LANES = Object.fromEntries(RUBRIC_JUDGES.map((j) => [j.key, j.shard]));
+/* A judge's lane is split by product, then over SHARD_PARTS documents (about 6 KB per answer).
+   Filomena keeps the original product documents. Each later persona gets their own, so a
+   document stays under Firestore's 1 MiB limit and existing scores do not move. */
+const SHARD_PARTS = 2;
+const SHARD_PERSON = { steven: "st", victoria: "vi", amelia: "am", carolina: "ca" };
+function shardPartOf(itemIdStr) {
+  const it = itemContext(itemIdStr);
+  const product = it ? it.run.cfg.product : "other";
+  const n = parseInt(hash(`part:${itemIdStr}`), 36) % SHARD_PARTS;
+  const person = it ? (personaById(it.run.cfg.persona).person || "") : "";
+  const code = SHARD_PERSON[person] || "";
+  return code ? `${product}-${code}-${n}` : `${product}-${n}`;
+}
+function shardPartIds() {
+  const products = [...PRODUCTS.map((p) => p.id), "other"];
+  const codes = ["", ...Object.values(SHARD_PERSON)];
+  return products.flatMap((pid) => codes.flatMap((code) => Array.from({ length: SHARD_PARTS }, (_, n) => (code ? `${pid}-${code}-${n}` : `${pid}-${n}`))));
+}
+function shardDocId(workspaceId, judge, part) { return `${workspaceId}--${judge.shard}-${part}`; }
+const PREVIOUS_JUDGE_KEY = "llm:claude-opus-5-5-fast";
 const EVALUATORS = [
-  { id: "human", name: "Human", desc: "Team reviewers" },
-  { id: "llm", name: "LLM", desc: "Automated judge" },
-  { id: "jev", name: "Jev", desc: "Jev's reviews" },
+  { id: "human", name: "Human", short: "Human", desc: "Team reviewers" },
+  { id: "llm", name: "Claude (previous)", short: "Claude prev", desc: "Earlier automated judge, previous rubric" },
+  ...RUBRIC_JUDGES.map((j) => ({ id: j.id, name: j.name, short: j.short, desc: "Automated judge, rubric document" })),
+  { id: "jev", name: "Jev", short: "Jev", desc: "Jev's reviews" },
 ];
 
 /* ---------------- helpers ---------------- */
@@ -227,6 +295,7 @@ function loadStore() {
   s.draft = s.draft || null;          // design in progress
   s.ui = s.ui || {};
   s.conn = s.conn || null;
+  s.judgeSummaries = s.judgeSummaries || {}; // judgeSummaries[llmKey][runId]
   const defaults = window.STUDIO_CLOUD_DEFAULT || {};
   const firebase = defaults.firebase || {};
   s.cloud = s.cloud || {};
@@ -247,11 +316,49 @@ function loadStore() {
 }
 let saveTimer = null;
 let suppressCloudPush = 0;
+let storageFullNotified = false;
+/* Automated judge lanes are large and already live in Firestore. Keeping them
+   in localStorage pushes the origin over the browser quota and makes every
+   click show a storage warning. Human and Jev reviews stay local. */
+function localStorePayload() {
+  const skip = new Set([PREVIOUS_JUDGE_KEY, ...RUBRIC_JUDGES.map((j) => j.key)]);
+  const reviews = {};
+  Object.entries(STORE.reviews || {}).forEach(([ek, items]) => { if (!skip.has(ek)) reviews[ek] = items; });
+  return {
+    reviewer: STORE.reviewer,
+    reviews,
+    liveRuns: STORE.liveRuns,
+    liveStudies: STORE.liveStudies,
+    observations: STORE.observations,
+    draft: STORE.draft,
+    ui: STORE.ui,
+    conn: STORE.conn,
+    cloud: STORE.cloud,
+  };
+}
+function writeLocalStore() {
+  const payload = JSON.stringify(localStorePayload());
+  try {
+    localStorage.setItem(STORE_KEY, payload);
+    return true;
+  } catch (e) {
+    try {
+      localStorage.removeItem(STORE_KEY);
+      localStorage.setItem(STORE_KEY, payload);
+      return true;
+    } catch (e2) {
+      return false;
+    }
+  }
+}
 function persist(immediate) {
   clearTimeout(saveTimer);
   const write = () => {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(STORE)); }
-    catch (e) { toast("This browser's storage is full. Export your work from the menu to keep it."); }
+    if (writeLocalStore()) storageFullNotified = false;
+    else if (!storageFullNotified) {
+      storageFullNotified = true;
+      toast("This browser's storage is full. Export your work from the Data menu to keep it.");
+    }
     if (!suppressCloudPush) CloudSync.queuePush("persist");
   };
   if (immediate) write(); else saveTimer = setTimeout(write, 250);
@@ -291,9 +398,27 @@ function storeSyncSlice() {
     observations: STORE.observations || [],
     liveRuns: STORE.liveRuns || {},
     liveStudies: STORE.liveStudies || {},
+    judgeSummaries: STORE.judgeSummaries || {},
+  };
+}
+function cloudPayloadSlice() {
+  // Keep cloud payload compatible with current deployed Firestore rules.
+  // Judge summaries stay local/exportable until rules are widened.
+  const s = storeSyncSlice();
+  return {
+    reviews: s.reviews,
+    observations: s.observations,
+    liveRuns: s.liveRuns,
+    liveStudies: s.liveStudies,
   };
 }
 function cloneObj(x) { return safeJson(JSON.stringify(x), {}); }
+function stableJson(x) {
+  if (Array.isArray(x)) return `[${x.map(stableJson).join(",")}]`;
+  if (x && typeof x === "object") return `{${Object.keys(x).sort().map((k) => `${JSON.stringify(k)}:${stableJson(x[k])}`).join(",")}}`;
+  return JSON.stringify(x === undefined ? null : x);
+}
+function withoutShardLanes(reviews) { return Object.fromEntries(Object.entries(reviews || {}).filter(([ek]) => !SHARD_LANES[ek])); }
 function reviewStamp(r) {
   if (!r || typeof r !== "object") return "";
   return r.updatedAt || r.implSubmittedAt || r.commonSubmittedAt || r.startedAt || "";
@@ -335,6 +460,17 @@ function mergeObservations(base, incoming) {
   });
   return Object.values(byId);
 }
+function mergeJudgeSummaries(base, incoming) {
+  const out = cloneObj(base || {});
+  Object.entries(incoming || {}).forEach(([ek, runs]) => {
+    out[ek] = out[ek] || {};
+    Object.entries(runs || {}).forEach(([rid, row]) => {
+      const curr = out[ek][rid];
+      out[ek][rid] = !curr || ((row && row.at) || "") > ((curr && curr.at) || "") ? row : curr;
+    });
+  });
+  return out;
+}
 function mergeSyncData(base, incoming) {
   const a = base || {};
   const b = incoming || {};
@@ -343,6 +479,7 @@ function mergeSyncData(base, incoming) {
     observations: mergeObservations(a.observations || [], b.observations || []),
     liveRuns: mergeObjMap(a.liveRuns || {}, b.liveRuns || {}, "createdAt"),
     liveStudies: mergeObjMap(a.liveStudies || {}, b.liveStudies || {}, "createdAt"),
+    judgeSummaries: mergeJudgeSummaries(a.judgeSummaries || {}, b.judgeSummaries || {}),
   };
 }
 function applySyncSlice(slice) {
@@ -354,6 +491,7 @@ function applySyncSlice(slice) {
   STORE.observations = merged.observations;
   STORE.liveRuns = merged.liveRuns;
   STORE.liveStudies = merged.liveStudies;
+  STORE.judgeSummaries = merged.judgeSummaries || {};
   return true;
 }
 const CloudSync = {
@@ -376,9 +514,14 @@ const CloudSync = {
     this.state.lastSyncAt = new Date().toISOString();
     if (typeof App !== "undefined" && App.renderSoon) App.renderSoon();
   },
+  shardUnsubs: [],
+  shardSeen: {},
   reset() {
     if (this.unsub) this.unsub();
     this.unsub = null;
+    this.shardUnsubs.forEach((u) => u && u());
+    this.shardUnsubs = [];
+    this.shardSeen = {};
     this.docRef = null;
     this.db = null;
     this.app = null;
@@ -408,6 +551,7 @@ const CloudSync = {
           return;
         }
         const doc = snap.data() || {};
+        if (!cloudCfg().passcode && doc.passcode) cloudCfg().passcode = doc.passcode;
         if (cloudCfg().passcode && doc.passcode && doc.passcode !== cloudCfg().passcode) {
           this.setStatus("error", "Passcode mismatch for this workspace");
           return;
@@ -420,8 +564,45 @@ const CloudSync = {
       }, (err) => {
         this.setStatus("error", String((err && err.message) || err || "Failed to subscribe"));
       });
+      this.shardUnsubs = RUBRIC_JUDGES.flatMap((j) => shardPartIds().map((p) => this.shardRef(j, p).onSnapshot((snap) => {
+        if (!snap.exists) return;
+        const remote = (((snap.data() || {}).payload || {}).reviews || {})[j.key] || {};
+        this.shardSeen[`${j.key}#${p}`] = stableJson(remote);
+        const merged = mergeReviews({ [j.key]: STORE.reviews[j.key] || {} }, { [j.key]: remote })[j.key];
+        if (stableJson(merged) === stableJson(STORE.reviews[j.key] || {})) return;
+        STORE.reviews[j.key] = merged;
+        suppressCloud(() => persistWithoutCloud(true));
+        if (typeof App !== "undefined" && App.renderSoon) App.renderSoon();
+      }, (err) => { this.state.shardError = `${j.name}: ${(err && err.message) || err}`; })));
     } catch (err) {
       this.setStatus("error", String((err && err.message) || err));
+    }
+  },
+  shardRef(judge, part) { return this.db.collection("studioWorkspaces").doc(shardDocId(cloudCfg().workspaceId, judge, part)); },
+  /* Rubric judge lanes live in their own documents; write a part only when it differs from what the cloud last sent. */
+  async pushShards() {
+    for (const j of RUBRIC_JUDGES) {
+      for (const p of shardPartIds()) {
+        const local = Object.fromEntries(Object.entries(STORE.reviews[j.key] || {}).filter(([id]) => shardPartOf(id) === p));
+        const seenKey = `${j.key}#${p}`;
+        if (!Object.keys(local).length || stableJson(local) === this.shardSeen[seenKey]) continue;
+        const ref = this.shardRef(j, p);
+        let written = null;
+        await this.db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          const doc = snap.exists ? (snap.data() || {}) : {};
+          const remote = ((doc.payload || {}).reviews || {})[j.key] || {};
+          written = mergeReviews({ [j.key]: remote }, { [j.key]: local })[j.key];
+          tx.set(ref, {
+            schemaVersion: CLOUD_SCHEMA_VERSION,
+            passcode: cloudCfg().passcode || doc.passcode || "",
+            updatedBy: reviewerLabel(),
+            updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+            payload: { reviews: { [j.key]: written }, observations: [], liveRuns: {}, liveStudies: {} },
+          }, { merge: true });
+        });
+        this.shardSeen[seenKey] = stableJson(written);
+      }
     }
   },
   queuePush() {
@@ -434,23 +615,32 @@ const CloudSync = {
     if (this.pushBusy) { this.pushPending = true; return; }
     this.pushBusy = true;
     try {
-      const local = storeSyncSlice();
+      const local = cloudPayloadSlice();
       const migrationId = opts.migrationId || null;
       await this.db.runTransaction(async (tx) => {
         const snap = await tx.get(this.docRef);
         const doc = snap.exists ? (snap.data() || {}) : {};
         const remote = doc.payload || {};
         const merged = mergeSyncData(remote, local);
+        const payload = {
+          reviews: withoutShardLanes(merged.reviews || {}),
+          observations: merged.observations || [],
+          liveRuns: merged.liveRuns || {},
+          liveStudies: merged.liveStudies || {},
+        };
+        const passcode = cloudCfg().passcode || doc.passcode || "";
         const out = {
           schemaVersion: CLOUD_SCHEMA_VERSION,
-          passcode: cloudCfg().passcode || "",
+          passcode,
           updatedBy: reviewerLabel(),
           updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-          payload: merged,
+          payload,
         };
         if (migrationId) out.migrationIds = firebase.firestore.FieldValue.arrayUnion(migrationId);
         tx.set(this.docRef, out, { merge: true });
       });
+      try { await this.pushShards(); this.state.shardError = ""; }
+      catch (err) { this.state.shardError = String((err && err.message) || err); }
       this.state.writes += 1;
       this.state.lastSyncAt = new Date().toISOString();
       if (this.state.status !== "online") this.setStatus("online", "Synced with team workspace");
@@ -540,9 +730,28 @@ function configKey(cfg) {
     cfg.arm === "baseline" ? "-" : cfg.detail, cfg.arm === "baseline" ? "-" : cfg.timing, cfg.keep, cfg.profileFreq].join("|");
 }
 /* Model settings both arms must share. Saved v3 runs have none recorded (null), so they never count as a match for a new launch. */
-function modelSig(m) { return m && m.deployment ? [m.deployment, Number(m.temperature), Number(m.maxTokens), Number(m.top_p ?? 0.9)].join("|") : null; }
-function launchModel() { const c = getConn(); return { deployment: c.deployment, apiVersion: c.apiVersion, temperature: Number(c.temperature), maxTokens: Number(c.maxTokens), top_p: 0.9 }; }
-function modelLine(m) { return m && m.deployment ? `${m.deployment}, temperature ${m.temperature}, max ${m.maxTokens} tokens` : "not recorded"; }
+function modelSig(m) {
+  if (!m) return null;
+  const name = m.provider === "azure-anthropic" ? m.model : m.deployment;
+  return name ? [m.provider || "azure-openai", name, Number(m.temperature), Number(m.maxTokens), Number(m.top_p ?? 0.9)].join("|") : null;
+}
+function launchModel() {
+  const c = getConn();
+  return {
+    provider: c.provider || "azure-openai",
+    deployment: c.deployment,
+    model: c.model,
+    apiVersion: c.apiVersion,
+    temperature: Number(c.temperature),
+    maxTokens: Number(c.maxTokens),
+    top_p: 0.9,
+  };
+}
+function modelLine(m) {
+  if (!m) return "not recorded";
+  const name = m.provider === "azure-anthropic" ? m.model : m.deployment;
+  return name ? `${name}, temperature ${m.temperature}, max ${m.maxTokens} tokens` : "not recorded";
+}
 /* The shared policy both arms must agree on; a change here needs a new baseline. */
 function sharedKey(cfg) { return [cfg.product, cfg.persona, cfg.profileHash || "seed", cfg.keep, cfg.profileFreq].join("|"); }
 
@@ -578,10 +787,9 @@ const SAVED_STUDIES = {};
   const baselines = Object.values(SAVED_RUNS).filter((r) => r.cfg.arm === "baseline");
   Object.values(SAVED_RUNS).filter((r) => r.cfg.arm === "grounded").forEach((g) => {
     const b = baselines.find((x) => sharedKey(x.cfg) === sharedKey(g.cfg));
-    const cyc = DATA.cycles[g.cfg.journey];
     const id = "study_" + g.id;
     SAVED_STUDIES[id] = {
-      id, origin: "saved", name: `${productOf(g.cfg.product).short} · ${cyc.short_title.replace(/^Cycle \d: /, "")} · ${DETAIL[g.cfg.detail].name.toLowerCase()}${g.cfg.persona === "full_description" ? "" : ` · ${PERSONAS.find((p) => p.id === g.cfg.persona).variant.toLowerCase()}`}`,
+      id, origin: "saved", name: studyDisplayName(g),
       product: g.cfg.product, decision: "", groundedRuns: [g.id], baselineRuns: b ? [b.id] : [], createdAt: null,
     };
   });
@@ -624,7 +832,14 @@ function anonCode(id) { return "R-" + shortId("anon:" + id); }
 
 /* ---------------- reviews ---------------- */
 function evalKey(lane, name) { return lane === "human" ? `human:${(name || "Reviewer").trim()}` : lane === "jev" ? "jev" : `llm:${name || "judge"}`; }
-function laneOf(key) { return key.split(":")[0]; }
+function laneOf(key) { const j = RUBRIC_JUDGES.find((x) => x.key === key); return j ? j.id : key.split(":")[0]; }
+function laneLabel(key) {
+  const j = RUBRIC_JUDGES.find((x) => x.key === key);
+  if (j) return j.name;
+  if (key === "jev") return "Jev";
+  if (key.startsWith("human:")) return key.slice(6);
+  return "Claude (previous) · " + key.replace(/^llm:/, "");
+}
 function reviewsFor(itemIdStr) {
   const out = [];
   Object.entries(STORE.reviews).forEach(([ek, items]) => { if (items[itemIdStr]) out.push({ ek, lane: laneOf(ek), r: items[itemIdStr] }); });
@@ -643,13 +858,44 @@ function reviewStage(r) {
   return Object.keys(r.scores || {}).length ? "started" : "none";
 }
 function scoreVal(r, cid) { const s = r && r.scores && r.scores[cid]; return s ? s.v : undefined; }
+function humanCriterionSubmitted(r, cid) {
+  if (!r || r.demo || !r.commonSubmittedAt) return false;
+  if (ADDED_MEASURE_IDS.has(cid)) return !!r.additionalSubmittedAt || !!(r.commonAudit && Object.prototype.hasOwnProperty.call(r.commonAudit, cid));
+  return COMMON_IDX[cid] ? true : !!r.implSubmittedAt;
+}
+function submittedHumanValue(r, cid) {
+  if (!humanCriterionSubmitted(r, cid)) return undefined;
+  if (ADDED_MEASURE_IDS.has(cid)) {
+    if (r.additionalAudit) return r.additionalAudit[cid];
+    if (r.commonAudit && Object.prototype.hasOwnProperty.call(r.commonAudit, cid)) return r.commonAudit[cid];
+  } else if (COMMON_IDX[cid] && r.commonAudit) return r.commonAudit[cid];
+  return scoreVal(r, cid);
+}
+function humanScoreSummary(id, cid) {
+  const rows = reviewsFor(id).filter((x) => x.lane === "human" && humanCriterionSubmitted(x.r, cid))
+    .map((x) => ({ ...x, value: submittedHumanValue(x.r, cid) }))
+    .sort((a, b) => a.ek.localeCompare(b.ek));
+  const numeric = rows.filter((x) => typeof x.value === "number" && Number.isFinite(x.value));
+  const na = rows.filter((x) => x.value === "na").length;
+  return { rows, numeric, na, missing: rows.length - numeric.length - na,
+    value: numeric.length ? median(numeric.map((x) => x.value)) : na ? "na" : undefined };
+}
+function humanRatingDetails(id, cid) {
+  const s = humanScoreSummary(id, cid);
+  const label = s.numeric.length
+    ? `Median from ${s.numeric.length} reviewer${s.numeric.length === 1 ? "" : "s"} · scores: ${s.numeric.map((x) => x.value).join(", ")}`
+    : "No submitted numeric ratings";
+  const exclusions = `${s.na ? ` · ${s.na} N/A` : ""}${s.missing ? ` · ${s.missing} unscored` : ""}`;
+  if (!s.rows.length) return `<div class="human-rating-details tiny faint">${label}</div>`;
+  return `<details class="human-rating-details tiny"><summary>${esc(label + exclusions)}</summary>${s.rows.map((x) => `<div>${esc(x.ek.slice(6))}: <b>${x.value === "na" ? "N/A" : typeof x.value === "number" ? esc(String(x.value)) : "—"}</b></div>`).join("")}</details>`;
+}
 /* Aggregate score for one evaluator lane on one item: median across reviewers of that lane. */
 function laneScore(itemIdStr, lane, cid) {
   const vals = reviewsFor(itemIdStr).filter((x) => lane === "all" || x.lane === lane)
-    .map((x) => ADDED_MEASURE_IDS.has(cid)
+    .map((x) => x.lane === "human" ? submittedHumanValue(x.r, cid) : ADDED_MEASURE_IDS.has(cid)
       ? (x.r.additionalAudit ? x.r.additionalAudit[cid] : scoreVal(x.r, cid))
       : (cid in COMMON_IDX ? (x.r.commonAudit ? x.r.commonAudit[cid] : scoreVal(x.r, cid)) : scoreVal(x.r, cid)))
-    .filter((v) => typeof v === "number");
+    .filter((v) => typeof v === "number" && Number.isFinite(v));
   return median(vals);
 }
 const COMMON_IDX = Object.fromEntries(COMMON.map((c) => [c.id, true]));
@@ -832,7 +1078,13 @@ function twinRail(opts) {
   svg += `</svg>`;
   return svg;
 }
-function fmtNum(v) { return v == null ? "–" : Number.isInteger(v) ? String(v) : v.toFixed(1); }
+function fmtNum(v) {
+  if (v == null) return "–";
+  if (v === "na" || v === "n/a") return "N/A";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
 
 /* ---------------- toast, modal, drawer ---------------- */
 function toast(msg) {
@@ -861,16 +1113,34 @@ function imageModal(uri, caption) {
 const CONN = { helper: null };
 function connDefaults() {
   const d = DATA.azure_default || {};
-  return { endpoint: d.endpoint || "", deployment: d.deployment || "gpt-4o", apiVersion: d.api_version || "2024-12-01-preview", key: "", temperature: 0.7, maxTokens: 360 };
+  return {
+    provider: "azure-openai",
+    endpoint: d.endpoint || "",
+    deployment: d.deployment || "gpt-4o",
+    model: "claude-3-5-sonnet",
+    apiVersion: d.api_version || "2024-12-01-preview",
+    key: "",
+    temperature: 0.7,
+    maxTokens: 360,
+  };
 }
 function getConn() {
   // Precedence: what the person saved in the dialog, then the team's .env (via run_studio.py), then built-in defaults.
-  const env = CONN.envConfig ? Object.fromEntries(["endpoint", "deployment", "apiVersion"].filter((k) => CONN.envConfig[k]).map((k) => [k, CONN.envConfig[k]])) : {};
+  if (window.STUDIO_DEMO_SERVER_CONNECTION) {
+    const d = (CONN.envConfig && (CONN.envConfig.demoConnection || CONN.envConfig)) || {};
+    return { ...connDefaults(), provider: "azure-openai", endpoint: d.endpoint || connDefaults().endpoint, deployment: d.deployment || "gpt-4o", apiVersion: d.apiVersion || "2024-12-01-preview", key: "" };
+  }
+  const envKeys = ["provider", "endpoint", "deployment", "model", "apiVersion"];
+  const env = CONN.envConfig ? Object.fromEntries(envKeys.filter((k) => CONN.envConfig[k]).map((k) => [k, CONN.envConfig[k]])) : {};
   let c = { ...connDefaults(), ...env, ...(STORE.conn || {}) };
   try { const k = sessionStorage.getItem("experiment_studio_key"); if (k && !c.key) c.key = k; } catch (e) {}
   return c;
 }
-function connReady() { const c = getConn(); return !!(c.endpoint && c.deployment && (c.key || (CONN.helper && CONN.helper.hasKey))); }
+function connReady() {
+  const c = getConn();
+  const modelOk = c.provider === "azure-anthropic" ? !!c.model : !!c.deployment;
+  return !!(c.endpoint && modelOk && (c.key || (CONN.helper && CONN.helper.hasKey)));
+}
 function detectHelper() {
   if (!/^https?:$/.test(location.protocol)) return Promise.resolve();
   const base = helperBase();
@@ -882,7 +1152,8 @@ function detectHelper() {
       if (!cfg) return;
       CONN.envConfig = cfg;
       CONN.token = cfg.token || null; // per-session secret that proves the request came from this page
-      CONN.helper.hasKey = CONN.helper.hasKey || !!cfg.has_key;
+      CONN.helper.hasKey = window.STUDIO_DEMO_SERVER_CONNECTION && cfg.demoHasKey != null
+        ? !!cfg.demoHasKey : (CONN.helper.hasKey || !!cfg.has_key);
       if (cfg.firebaseEnabled != null) cloudCfg().enabled = String(cfg.firebaseEnabled).toLowerCase() === "true" || String(cfg.firebaseEnabled) === "1";
       if (cfg.firebaseWorkspaceId) cloudCfg().workspaceId = cfg.firebaseWorkspaceId;
       if (cfg.firebasePasscode) cloudCfg().passcode = cfg.firebasePasscode;
@@ -900,31 +1171,114 @@ function helperBase() { return location.pathname.includes("/experiment_studio/")
 function normEndpoint(e) {
   e = String(e || "").trim(); if (!e) return e;
   if (!/^https?:\/\//i.test(e)) e = "https://" + e;
-  return e.replace(/\/openai(\/.*)?$/i, "").replace(/\/+$/, "");
+  return e
+    .replace(/\/openai(\/.*)?$/i, "")
+    .replace(/\/anthropic\/v1\/messages(\/.*)?$/i, "")
+    .replace(/\/models\/chat\/completions(\/.*)?$/i, "")
+    .replace(/\/+$/, "");
 }
-async function chat(messages, { temperature, maxTokens, json, deployment, apiVersion } = {}) {
-  const c = { ...getConn(), ...(deployment ? { deployment } : {}), ...(apiVersion ? { apiVersion } : {}) };
-  const url = `${normEndpoint(c.endpoint)}/openai/deployments/${encodeURIComponent(c.deployment)}/chat/completions?api-version=${encodeURIComponent(c.apiVersion)}`;
-  const payload = { messages, temperature: temperature ?? c.temperature, top_p: 0.9, max_tokens: maxTokens ?? c.maxTokens };
-  if (json) payload.response_format = { type: "json_object" };
+function anthroUrl(endpoint) {
+  let raw = String(endpoint || "").trim();
+  if (!raw) return "";
+  if (!/^https?:\/\//i.test(raw)) raw = "https://" + raw;
+  if (/\/anthropic\/v1\/messages(\/.*)?$/i.test(raw)) return raw.replace(/\/+$/, "");
+  return `${normEndpoint(raw)}/anthropic/v1/messages`;
+}
+function textOnly(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => {
+      if (typeof part === "string") return part;
+      if (part && typeof part.text === "string") return part.text;
+      return "";
+    }).join("\n").trim();
+  }
+  return String(content || "");
+}
+function toAnthropicMessages(messages) {
+  const system = [];
+  const out = [];
+  (messages || []).forEach((m) => {
+    const role = m && m.role;
+    const content = textOnly(m && m.content);
+    if (!content) return;
+    if (role === "system") system.push(content);
+    else out.push({ role: role === "assistant" ? "assistant" : "user", content });
+  });
+  if (!out.length) out.push({ role: "user", content: "" });
+  return { system: system.join("\n\n"), messages: out };
+}
+function extractChatText(body) {
+  const msg = body && body.choices && body.choices[0] && body.choices[0].message && body.choices[0].message.content;
+  if (Array.isArray(msg)) return msg.map((x) => (typeof x === "string" ? x : x && x.text ? x.text : "")).join("").trim();
+  return String(msg || "").trim();
+}
+function judgeLaneKey(cfg) {
+  const tag = cfg.provider === "azure-anthropic" ? (cfg.model || "anthropic") : (cfg.deployment || "judge");
+  return `llm:${tag}`;
+}
+function parseJsonLoose(text) {
+  const t = String(text || "").trim();
+  const direct = safeJson(t, null); if (direct) return direct;
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(t);
+  if (fenced) { const j = safeJson(fenced[1], null); if (j) return j; }
+  const first = t.indexOf("{"), last = t.lastIndexOf("}");
+  if (first >= 0 && last > first) return safeJson(t.slice(first, last + 1), {});
+  return {};
+}
+async function chat(messages, { temperature, maxTokens, json, deployment, apiVersion, provider, model } = {}) {
+  const c = { ...getConn(), ...(deployment ? { deployment } : {}), ...(model ? { model } : {}), ...(apiVersion ? { apiVersion } : {}), ...(provider ? { provider } : {}) };
+  let url, payload, extraHeaders = {};
+  if (c.provider === "azure-anthropic") {
+    // Anthropic compatibility endpoint on Azure AI.
+    const mapped = toAnthropicMessages(messages);
+    url = anthroUrl(c.endpoint);
+    payload = {
+      model: c.model,
+      system: mapped.system || undefined,
+      messages: mapped.messages,
+      max_tokens: maxTokens ?? c.maxTokens,
+    };
+    extraHeaders = { "anthropic-version": "2023-06-01" };
+  } else {
+    url = `${normEndpoint(c.endpoint)}/openai/deployments/${encodeURIComponent(c.deployment)}/chat/completions?api-version=${encodeURIComponent(c.apiVersion)}`;
+    payload = { messages, temperature: temperature ?? c.temperature, top_p: 0.9, max_tokens: maxTokens ?? c.maxTokens };
+    if (json) payload.response_format = { type: "json_object" };
+  }
+  const directAuthHeaders = c.provider === "azure-anthropic"
+    ? { "api-key": c.key, "x-api-key": c.key, "Ocp-Apim-Subscription-Key": c.key }
+    : { "api-key": c.key };
   const res = CONN.helper
-    ? await fetch(helperBase() + "api/chat", { method: "POST", headers: { "Content-Type": "application/json", "api-key": c.key, ...(CONN.token ? { "X-Studio-Token": CONN.token } : {}) }, body: JSON.stringify({ url, payload }) })
-    : await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "api-key": c.key }, body: JSON.stringify(payload) });
+    ? await fetch(helperBase() + "api/chat", { method: "POST", headers: { "Content-Type": "application/json", "api-key": c.key, ...(CONN.token ? { "X-Studio-Token": CONN.token } : {}) }, body: JSON.stringify({ url, payload, headers: extraHeaders }) })
+    : await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...directAuthHeaders, ...extraHeaders }, body: JSON.stringify(payload) });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${body.error ? body.error.message || JSON.stringify(body.error) : "no details returned"}`);
-  return { text: ((body.choices && body.choices[0] && body.choices[0].message.content) || "").trim(), usage: body.usage || null };
+  const text = c.provider === "azure-anthropic"
+    ? ((body && body.content && body.content.map((x) => x && x.text ? x.text : "").join("")) || "").trim()
+    : extractChatText(body);
+  const usage = c.provider === "azure-anthropic" && body && body.usage
+    ? { prompt_tokens: body.usage.input_tokens, completion_tokens: body.usage.output_tokens, total_tokens: (Number(body.usage.input_tokens) || 0) + (Number(body.usage.output_tokens) || 0) }
+    : (body.usage || null);
+  return { text, usage };
 }
 function connModal(after) {
   const c = getConn();
   const helperNote = CONN.helper
     ? `<div class="note ok">Connected through the local helper${CONN.helper.hasKey ? ". It already has the team's API key from your .env file, so leave the key field empty." : ". No key was found in a .env file, so paste one below or add it to .env and restart."}</div>`
-    : `<div class="note warn">Live calls work most reliably through the local helper. In Terminal, run <code>python3 run_studio.py</code> from the <code>experiment_studio</code> folder and use the page it opens.</div>`;
+    : `<div class="note focus">Direct web mode is active (normal for the deployed team URL). Local helper is optional and only needed when running the app locally from your own machine.</div>`;
   const box = openLayer(`
     <div class="spread"><h2>Model connection</h2><button class="btn ghost sm" data-action="close-layer">Close</button></div>
     ${helperNote}
-    <div class="field"><label for="cEndpoint">Azure OpenAI endpoint</label><input id="cEndpoint" value="${esc(c.endpoint)}"/></div>
+    <div class="field"><label for="cProvider">Provider</label>
+      <select id="cProvider">
+        <option value="azure-openai" ${c.provider === "azure-openai" ? "selected" : ""}>Azure OpenAI</option>
+        <option value="azure-anthropic" ${c.provider === "azure-anthropic" ? "selected" : ""}>Anthropic on Azure AI</option>
+      </select>
+    </div>
+    <div class="field"><label for="cEndpoint">${c.provider === "azure-anthropic" ? "Azure AI endpoint" : "Azure OpenAI endpoint"}</label><input id="cEndpoint" value="${esc(c.endpoint)}"/></div>
     <div class="slot-pair">
-      <div class="field"><label for="cDeployment">Deployment</label><input id="cDeployment" value="${esc(c.deployment)}"/></div>
+      <div class="field"><label for="cDeployment">Deployment (Azure OpenAI)</label><input id="cDeployment" value="${esc(c.deployment)}"/></div>
+      <div class="field"><label for="cModel">Model (Anthropic on Azure AI)</label><input id="cModel" value="${esc(c.model || "")}" placeholder="claude-3-5-sonnet"/></div>
       <div class="field"><label for="cVersion">API version</label><input id="cVersion" value="${esc(c.apiVersion)}"/></div>
     </div>
     <div class="slot-pair">
@@ -935,7 +1289,15 @@ function connModal(after) {
     <div class="row" style="justify-content:flex-end"><button class="btn primary" id="cSave">Save connection</button></div>`);
   box.querySelector("#cSave").onclick = () => {
     const v = (id) => box.querySelector(id).value.trim();
-    STORE.conn = { endpoint: v("#cEndpoint"), deployment: v("#cDeployment"), apiVersion: v("#cVersion"), temperature: Number(v("#cTemp")) || 0.7, maxTokens: Number(v("#cMax")) || 360 };
+    STORE.conn = {
+      provider: v("#cProvider") || "azure-openai",
+      endpoint: v("#cEndpoint"),
+      deployment: v("#cDeployment"),
+      model: v("#cModel"),
+      apiVersion: v("#cVersion"),
+      temperature: Number(v("#cTemp")) || 0.7,
+      maxTokens: Number(v("#cMax")) || 360,
+    };
     try { sessionStorage.setItem("experiment_studio_key", v("#cKey")); } catch (e) {}
     persist(true); closeLayer(); toast("Connection saved");
     if (after) after(); else App.render();
@@ -1016,9 +1378,14 @@ async function generateRun(runId, onTick) {
       let state = i === 0 ? openingState(run.cfg) : run.turns[i - 1].state_after;
       const built = buildTurn(run.cfg, personaText, qs[i], prior, state);
       const image = isScreen(qs[i]) ? qs[i].screenshot_data_uri : null;
+      const messages = toMessages(run.system, built.recent, built.userText, image);
+      // Keep the exact text and order without duplicating large embedded image data in localStorage.
+      t.requestMessages = messages.map((m) => ({ role: m.role, content: Array.isArray(m.content)
+        ? m.content.map((part) => part.type === "image_url" ? { type: "image_url", source: "product_screen" } : part)
+        : m.content }));
       t.status = "running"; t.error = null; onTick && onTick();
       try {
-        const res = await chat(toMessages(run.system, built.recent, built.userText, image), run.model ? { temperature: run.model.temperature, maxTokens: run.model.maxTokens, deployment: run.model.deployment, apiVersion: run.model.apiVersion } : {});
+        const res = await chat(messages, run.model ? { temperature: run.model.temperature, maxTokens: run.model.maxTokens, deployment: run.model.deployment, apiVersion: run.model.apiVersion } : {});
         const p = parseOut(res.text);
         Object.assign(t, {
           status: "done", reply: p.reply, think: p.think, model_state: p.state, state_before: state,
@@ -1045,16 +1412,31 @@ function progBar(run) {
 }
 
 /* ---------------- LLM judge ---------------- */
-function judgePrompt(item, pass) {
+function judgePrompt(item, pass, strict, critOverride) {
   const { run, i, q, turn } = item;
-  const crits = pass === "impl" ? JUDGE_IMPL : JUDGE_COMMON;
+  const crits = critOverride || (pass === "impl" ? JUDGE_IMPL : JUDGE_COMMON);
   const prior = run.turns.slice(0, i).map((t, k) => `Q${k + 1}: ${questionsOf(run.cfg.product)[k].question}\nA${k + 1}: ${t.reply}`).join("\n\n");
   const lines = crits.map((c) => `- ${c.id} (${c.name}): ${c.ask}\n  0 = ${c.anchors[0]}\n  1 = ${c.anchors[1]}\n  2 = ${c.anchors[2]}\n  3 = ${c.anchors[3]}`).join("\n");
   let ctx = `Approved persona profile:\n${runPersonaText(run)}\n\nEarlier replies in this interview:\n${prior || "(none, this is the first question)"}\n\nQuestion ${i + 1}${isScreen(q) ? " (shown with a product screen)" : " (topic-only, no screen)"}:\n${q.question}\n\nReply to score:\n${turn.reply}`;
   if (pass === "impl") ctx += `\n\nCue supplied at this turn: ${turn.state_before}\nBehavior rules in the system card:\n${rulesFor(run.cfg).map((r) => "- " + r).join("\n") || "(none)"}\nPrevious turn's cue: ${i ? run.turns[i - 1].state_before : "(first turn)"}`;
+  const strictTail = strict ? "\n\nImportant: return strict JSON only (no prose, no markdown fences)." : "";
   return [
     { role: "system", content: "You are a careful UX research reviewer scoring one synthetic interview reply against a rubric. Score each criterion independently on 0-3 using the anchors. Use \"na\" only where the criterion cannot apply (for example conversation consistency or trajectory on the first question). Quote the exact words that support each score. Respond with JSON only." },
-    { role: "user", content: `${ctx}\n\nCriteria:\n${lines}\n\nReturn JSON: {"scores": {"<criterion id>": {"v": 0|1|2|3|"na", "evidence": ["exact quote"], "note": "one sentence"}}, "factual_concern": "" }` },
+    { role: "user", content: `${ctx}\n\nCriteria:\n${lines}\n\nReturn JSON: {"scores": {"<criterion id>": {"v": 0|1|2|3|"na", "evidence": ["exact quote"], "note": "one sentence"}}, "factual_concern": "" }${strictTail}` },
+  ];
+}
+function judgeRunSummaryPrompt(run, items) {
+  const qs = questionsOf(run.cfg.product);
+  const block = items.map((it) => {
+    const line = JUDGE_COMMON.map((c) => `${c.id}:${fmtNum(scoreVal(it.rev, c.id))}`).join(", ");
+    return `Q${it.i + 1}: ${qs[it.i].question}\nReply: ${it.turn.reply}\nScores: ${line}`;
+  }).join("\n\n");
+  const setup = run.cfg.arm === "grounded"
+    ? `Grounded interview. Cycle: ${DATA.cycles[run.cfg.journey].short_title}. Detail: ${DETAIL[run.cfg.detail].name}. Timing: ${TIMING[run.cfg.timing].name}.`
+    : "Baseline interview (no journey cues).";
+  return [
+    { role: "system", content: "You are summarizing one synthetic interview for a UX research team." },
+    { role: "user", content: `Write 3-5 concise lines with: (1) key strengths, (2) key weaknesses, (3) one design recommendation.\n\nInterview setup:\n${setup}\nPersona variant: ${PERSONAS.find((p) => p.id === run.cfg.persona).variant}\n\nQuestion-level evidence:\n${block}` },
   ];
 }
 function itemContext(id) {
@@ -1063,9 +1445,9 @@ function itemContext(id) {
   const q = questionsOf(run.cfg.product)[i];
   return { id, run, i, q, turn: run.turns[i] };
 }
-async function judgeItem(id, deployment) {
+async function judgeItem(id, judgeCfg) {
   const item = itemContext(id); if (!item) return;
-  const ek = `llm:${deployment}`;
+  const ek = judgeLaneKey(judgeCfg);
   STORE.reviews[ek] = STORE.reviews[ek] || {};
   const rev = STORE.reviews[ek][id] || { scores: {}, flags: {}, startedAt: new Date().toISOString() };
   const apply = (out, crits) => {
@@ -1077,16 +1459,68 @@ async function judgeItem(id, deployment) {
     });
     if (out && out.factual_concern) rev.flags.factual = { on: true, note: out.factual_concern };
   };
-  const r1 = await chat(judgePrompt(item, "common"), { temperature: 0, maxTokens: 900, json: true });
-  apply(safeJson(r1.text, {}), JUDGE_COMMON);
+  const missingCrits = (crits) => crits.filter((c) => scoreVal(rev, c.id) === undefined);
+  const runPass = async (pass, crits, maxTokens) => {
+    crits.forEach((c) => { delete rev.scores[c.id]; });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const want = missingCrits(crits);
+      if (!want.length) return;
+      const r = await chat(judgePrompt(item, pass, attempt > 0, want), {
+        temperature: 0,
+        maxTokens: Math.min(maxTokens, 260 + want.length * 140),
+        json: judgeCfg.provider !== "azure-anthropic",
+        deployment: judgeCfg.deployment,
+        model: judgeCfg.model,
+        apiVersion: judgeCfg.apiVersion,
+        provider: judgeCfg.provider,
+      });
+      apply(parseJsonLoose(r.text), want);
+    }
+    // Final single-criterion retries for anything still missing.
+    const missing = missingCrits(crits);
+    for (const c of missing) {
+      const r = await chat(judgePrompt(item, pass, true, [c]), {
+        temperature: 0,
+        maxTokens: Math.min(maxTokens, 360),
+        json: judgeCfg.provider !== "azure-anthropic",
+        deployment: judgeCfg.deployment,
+        model: judgeCfg.model,
+        apiVersion: judgeCfg.apiVersion,
+        provider: judgeCfg.provider,
+      });
+      apply(parseJsonLoose(r.text), [c]);
+    }
+  };
+
+  await runPass("common", JUDGE_COMMON, 900);
   rev.commonSubmittedAt = new Date().toISOString();
   rev.commonAudit = Object.fromEntries(JUDGE_COMMON.map((c) => [c.id, scoreVal(rev, c.id)]));
   if (item.run.cfg.arm === "grounded") {
-    const r2 = await chat(judgePrompt(item, "impl"), { temperature: 0, maxTokens: 700, json: true });
-    apply(safeJson(r2.text, {}), JUDGE_IMPL);
-  } else IMPL.forEach((c) => (rev.scores[c.id] = { v: "na", evidence: [], note: "Baseline: no journey supplied." }));
+    await runPass("impl", JUDGE_IMPL, 700);
+  } else JUDGE_IMPL.forEach((c) => (rev.scores[c.id] = { v: "na", evidence: [], note: "Baseline: no journey supplied." }));
   rev.implSubmittedAt = new Date().toISOString();
+  rev.updatedAt = rev.implSubmittedAt;
   STORE.reviews[ek][id] = rev;
+  persist(true);
+}
+async function judgeInterviewSummary(runId, judgeCfg) {
+  const run = runById(runId); if (!run) return;
+  const ek = judgeLaneKey(judgeCfg);
+  const ids = run.turns.map((_, i) => itemId(runId, i)).filter((id) => STORE.reviews[ek] && STORE.reviews[ek][id]);
+  if (!ids.length) return;
+  const items = ids.map((id) => {
+    const it = itemContext(id);
+    return { ...it, rev: STORE.reviews[ek][id] };
+  });
+  const res = await chat(judgeRunSummaryPrompt(run, items), {
+    temperature: 0.2, maxTokens: 320, deployment: judgeCfg.deployment, model: judgeCfg.model, apiVersion: judgeCfg.apiVersion, provider: judgeCfg.provider,
+  });
+  STORE.judgeSummaries[ek] = STORE.judgeSummaries[ek] || {};
+  STORE.judgeSummaries[ek][runId] = {
+    text: res.text || "",
+    at: new Date().toISOString(),
+    model: judgeCfg.provider === "azure-anthropic" ? judgeCfg.model : judgeCfg.deployment,
+  };
   persist(true);
 }
 
@@ -1136,19 +1570,66 @@ function download(name, text, type = "application/json") {
   a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 function exportAll() {
-  const out = { exported_at: new Date().toISOString(), loop: LOOP_VERSION, reviews: STORE.reviews, observations: STORE.observations, liveRuns: STORE.liveRuns, liveStudies: STORE.liveStudies };
+  const out = { exported_at: new Date().toISOString(), loop: LOOP_VERSION, reviews: STORE.reviews, observations: STORE.observations, liveRuns: STORE.liveRuns, liveStudies: STORE.liveStudies, judgeSummaries: STORE.judgeSummaries };
   download(`experiment-studio-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(out, null, 2));
 }
-function exportScoresCsv() {
-  const rows = [["evaluator", "item", "anon_code", "run_id", "arm", "journey", "question", ...ALL_CRIT.map((c) => c.id), ...COMMON.map((c) => "common_audit_" + c.id), "factual_concern", "illustrative", "common_submitted_at", "impl_submitted_at", "rubric_version", "additional_submitted_at", "additional_rubric_version"]];
+function exportScoresCsv() { download("experiment-studio-scores.csv", csvText(scoreRows()), "text/csv"); }
+function scoreRows() {
+  const rows = [["evaluator", "item", "anon_code", "run_id", "arm", "journey", "question", ...ALL_CRIT.map((c) => c.id), ...COMMON.map((c) => "common_audit_" + c.id), "factual_concern", "illustrative", "common_submitted_at", "impl_submitted_at", "rubric_version", "additional_submitted_at", "additional_rubric_version", "judge_statuses"]];
   Object.entries(STORE.reviews).forEach(([ek, items]) => Object.entries(items).forEach(([id, r]) => {
     const it = itemContext(id); if (!it) return;
-    rows.push([ek, id, anonCode(id), it.run.id, it.run.cfg.arm, it.run.cfg.journey || "", it.i + 1,
+    const statuses = ALL_CRIT.filter((c) => r.scores && r.scores[c.id] && r.scores[c.id].status && r.scores[c.id].status !== "scored").map((c) => `${c.id}:${r.scores[c.id].status}`).join("; ");
+    rows.push([SHARD_LANES[ek] ? `${ek} (${laneLabel(ek)})` : ek, id, anonCode(id), it.run.id, it.run.cfg.arm, it.run.cfg.journey || "", it.i + 1,
       ...ALL_CRIT.map((c) => (scoreVal(r, c.id) ?? "")), ...COMMON.map((c) => (r.commonAudit ? r.commonAudit[c.id] ?? "" : "")),
-      r.flags && r.flags.factual && r.flags.factual.on ? (r.flags.factual.note || "yes") : "", r.demo ? "yes" : "", r.commonSubmittedAt || "", r.implSubmittedAt || "", r.rubricVersion || "", r.additionalSubmittedAt || "", r.additionalRubricVersion || ""]);
+      r.flags && r.flags.factual && r.flags.factual.on ? (r.flags.factual.note || "yes") : "", r.demo ? "yes" : "", r.commonSubmittedAt || "", r.implSubmittedAt || "", r.rubricVersion || "", r.additionalSubmittedAt || "", r.additionalRubricVersion || "", statuses]);
   }));
-  download("experiment-studio-scores.csv", rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n"), "text/csv");
+  return rows;
 }
+function csvText(rows) { return rows.map((r) => r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\n"); }
+function itemReadable(id) {
+  const it = itemContext(id); const c = it.run.cfg;
+  const persona = (PERSONAS.find((p) => p.id === c.persona) || {}).variant || c.persona;
+  const cond = c.arm === "grounded" ? `${DATA.cycles[c.journey].short_title} · ${DETAIL[c.detail].name} · ${TIMING[c.timing].name}` : "Baseline (no journey)";
+  return `Q${it.i + 1} · ${productOf(c.product).name} · ${cond} · ${persona}`;
+}
+function exportCell(rev, cid) {
+  const s = rev && rev.scores && rev.scores[cid];
+  if (!s) return "";
+  if (s.status === "insufficient_evidence") return "insufficient";
+  return s.v === "na" ? "N/A" : s.v ?? "";
+}
+/* One row per evaluated answer; for every criterion the evaluators sit side by side. */
+function comparisonRows() {
+  const lanes = [["claude_previous", PREVIOUS_JUDGE_KEY], ...RUBRIC_JUDGES.map((j) => [`${j.id === "claude2" ? "claude" : "gpt"}_new`, j.key]), ["jev", "jev"]];
+  const head = ["item", "item_readable", "run_id", "question", "product", "condition", "persona_variant"];
+  ALL_CRIT.forEach((c) => head.push(`${c.id}_human_median`, `${c.id}_human_n`, ...lanes.map(([n]) => `${c.id}_${n}`)));
+  const rows = [head];
+  rubricTargetItems().forEach((id) => {
+    const it = itemContext(id); const c = it.run.cfg;
+    const row = [id, itemReadable(id), it.run.id, it.i + 1, productOf(c.product).name, c.arm === "grounded" ? `${DATA.cycles[c.journey].short_title} · ${DETAIL[c.detail].name} · ${TIMING[c.timing].name}` : "Baseline (no journey)", (PERSONAS.find((p) => p.id === c.persona) || {}).variant || c.persona];
+    ALL_CRIT.forEach((cr) => {
+      const h = humanScoreSummary(id, cr.id);
+      row.push(h.value === "na" ? "N/A" : h.value === undefined ? "" : h.value, h.numeric.length, ...lanes.map(([, ek]) => exportCell(STORE.reviews[ek] && STORE.reviews[ek][id], cr.id)));
+    });
+    rows.push(row);
+  });
+  return rows;
+}
+/* One row per answer, judge and criterion, with the new-rubric rationale and quoted evidence. */
+function rubricDetailRows() {
+  const rows = [["item", "item_readable", "judge", "criterion", "status", "score", "rationale", "evidence", "product_implication", "issue_type", "factual_flags"]];
+  rubricTargetItems().forEach((id) => RUBRIC_JUDGES.forEach((j) => {
+    const rev = STORE.reviews[j.key] && STORE.reviews[j.key][id]; if (!rev) return;
+    const flags = (rev.factualFlags || []).map((f) => `${f.claim} — ${f.concern}`).join(" | ");
+    ALL_CRIT.forEach((c) => {
+      const s = rev.scores && rev.scores[c.id]; if (!s) return;
+      rows.push([id, itemReadable(id), j.name, c.name, s.status || "", s.status === "scored" ? s.v : "", s.note || "", (s.evidence || []).map((e) => `${e.source ? e.source + ": " : ""}“${e.text}”`).join(" | "), s.implication || "", s.issueType || "", c.id === "persona" ? flags : ""]);
+    });
+  }));
+  return rows;
+}
+function exportComparisonCsv() { download("experiment-studio-comparison-all-evaluators.csv", csvText(comparisonRows()), "text/csv"); }
+function exportRubricDetailCsv() { download("experiment-studio-new-rubric-rationales.csv", csvText(rubricDetailRows()), "text/csv"); }
 /* ---------- import validation ----------
    Exports are shared between teammates, so every field is checked before it is stored.
    IDs must be plain tokens; enums must be known values; text stays text (it is always escaped when shown). */
@@ -1158,8 +1639,11 @@ const isStr = (v, max = 20000) => typeof v === "string" && v.length <= max;
 function cleanScore(sc) {
   if (!sc || typeof sc !== "object") return null;
   const v = sc.v === "na" ? "na" : [0, 1, 2, 3].includes(sc.v) ? sc.v : undefined;
-  const out = { evidence: Array.isArray(sc.evidence) ? sc.evidence.filter((e) => e && isStr(e.text, 2000)).slice(0, 20).map((e) => ({ text: e.text })) : [], note: isStr(sc.note, 4000) ? sc.note : "" };
+  const out = { evidence: Array.isArray(sc.evidence) ? sc.evidence.filter((e) => e && isStr(e.text, 2000)).slice(0, 20).map((e) => (isStr(e.source, 40) ? { text: e.text, source: e.source } : { text: e.text })) : [], note: isStr(sc.note, 4000) ? sc.note : "" };
   if (v !== undefined) out.v = v;
+  if (["scored", "not_applicable", "insufficient_evidence"].includes(sc.status)) out.status = sc.status;
+  if ("implication" in sc && (sc.implication === null || isStr(sc.implication, 2000))) out.implication = sc.implication;
+  if (["question_relevance", "situation_fit", "both"].includes(sc.issueType)) out.issueType = sc.issueType;
   return out;
 }
 function cleanReview(r) {
@@ -1171,6 +1655,10 @@ function cleanReview(r) {
   ["startedAt", "updatedAt", "commonSubmittedAt", "implSubmittedAt", "additionalSubmittedAt"].forEach((k) => { if (isStr(r[k], 40)) out[k] = r[k]; });
   if (r.commonAudit && typeof r.commonAudit === "object") out.commonAudit = Object.fromEntries(COMMON.filter((c) => Object.prototype.hasOwnProperty.call(r.commonAudit, c.id)).map((c) => [c.id, r.commonAudit[c.id] === "na" || [0, 1, 2, 3].includes(r.commonAudit[c.id]) ? r.commonAudit[c.id] : undefined]));
   if (isStr(r.rubricVersion, 80)) out.rubricVersion = r.rubricVersion;
+  if (isStr(r.rubricSha, 40)) out.rubricSha = r.rubricSha;
+  if (r.judge && isStr(r.judge.model, 80) && isStr(r.judge.provider, 40)) out.judge = { model: r.judge.model, provider: r.judge.provider };
+  if (r.packets && typeof r.packets === "object") out.packets = Object.fromEntries(["common", "journey"].filter((k) => isStr(r.packets[k], 40)).map((k) => [k, r.packets[k]]));
+  if (Array.isArray(r.factualFlags)) out.factualFlags = r.factualFlags.filter((f) => f && isStr(f.claim, 4000)).slice(0, 20).map((f) => ({ claim: f.claim, concern: isStr(f.concern, 4000) ? f.concern : "" }));
   if (isStr(r.additionalRubricVersion, 80)) out.additionalRubricVersion = r.additionalRubricVersion;
   if (r.additionalAudit && typeof r.additionalAudit === "object") out.additionalAudit = Object.fromEntries(ADDED_MEASURES.filter((c) => Object.prototype.hasOwnProperty.call(r.additionalAudit, c.id)).map((c) => [c.id, r.additionalAudit[c.id] === "na" || [0, 1, 2, 3].includes(r.additionalAudit[c.id]) ? r.additionalAudit[c.id] : undefined]));
   if (Array.isArray(r.auditTrail)) out.auditTrail = r.auditTrail.filter((a) => a && isStr(a.at, 40) && a.scores && typeof a.scores === "object").map((a) => ({ at: a.at, scores: Object.fromEntries(ALL_CRIT.filter((c) => Object.prototype.hasOwnProperty.call(a.scores, c.id) && (a.scores[c.id] === "na" || [0, 1, 2, 3].includes(a.scores[c.id]))).map((c) => [c.id, a.scores[c.id]])) }));
@@ -1192,7 +1680,18 @@ function cleanCfg(c) {
 function cleanRun(id, r) {
   if (!SAFE_ID.test(id) || !r || typeof r !== "object" || SAVED_RUNS[id]) return null;
   const cfg = cleanCfg(r.cfg); if (!cfg || !Array.isArray(r.turns) || r.turns.length !== questionsOf(cfg.product).length) return null;
-  const m = r.model && typeof r.model === "object" && isStr(r.model.deployment, 100) ? { deployment: r.model.deployment, apiVersion: isStr(r.model.apiVersion, 40) ? r.model.apiVersion : "", temperature: Number(r.model.temperature) || 0, maxTokens: Number(r.model.maxTokens) || 0, top_p: Number(r.model.top_p ?? 0.9) } : null;
+  const modelName = r.model && typeof r.model === "object"
+    ? (isStr(r.model.deployment, 100) ? r.model.deployment : isStr(r.model.model, 100) ? r.model.model : "")
+    : "";
+  const m = modelName ? {
+    provider: isStr(r.model.provider, 40) ? r.model.provider : "azure-openai",
+    deployment: isStr(r.model.deployment, 100) ? r.model.deployment : "",
+    model: isStr(r.model.model, 100) ? r.model.model : "",
+    apiVersion: isStr(r.model.apiVersion, 40) ? r.model.apiVersion : "",
+    temperature: Number(r.model.temperature) || 0,
+    maxTokens: Number(r.model.maxTokens) || 0,
+    top_p: Number(r.model.top_p ?? 0.9),
+  } : null;
   return {
     id, origin: "live", cfg, profileText: cfg.profileText, replicate: Number(r.replicate) || 1, createdAt: isStr(r.createdAt, 40) ? r.createdAt : null,
     system: buildCard(cfg.profileText || DATA.persona_texts[cfg.persona], rulesFor(cfg)), model: m,
@@ -1242,6 +1741,14 @@ function importAll(file) {
     });
     const have = new Set(STORE.observations.map((o) => o.id));
     (Array.isArray(j.observations) ? j.observations : []).forEach((o) => { const c = cleanObservation(o); if (c && !have.has(c.id)) { STORE.observations.push(c); added++; } else if (!c) skipped++; });
+    Object.entries(j.judgeSummaries || {}).forEach(([ek, runs]) => {
+      STORE.judgeSummaries[ek] = STORE.judgeSummaries[ek] || {};
+      Object.entries(runs || {}).forEach(([rid, row]) => {
+        if (!SAFE_ID.test(rid) || !row || !isStr(row.text, 12000)) { skipped++; return; }
+        STORE.judgeSummaries[ek][rid] = { text: row.text, at: isStr(row.at, 40) ? row.at : new Date().toISOString(), model: isStr(row.model, 120) ? row.model : "" };
+        added++;
+      });
+    });
     persist(true); App.render();
     toast(skipped ? `Imported ${added} items. Skipped ${skipped} that were malformed or unrecognized.` : `Imported ${added} items`);
   };

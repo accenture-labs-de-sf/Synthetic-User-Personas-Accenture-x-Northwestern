@@ -1,5 +1,31 @@
 {
-  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "cleanUrls": false,
+  "functions": {
+    "api/chat.js": {
+      "maxDuration": 60
+    }
+  },
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store"
+        }
+      ]
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/experiment-studio.html"
+    },
+    {
+      "source": "/demo",
+      "destination": "/persona-demo.html"
+    }
+  ],
   "git": {
     "deploymentEnabled": {
       "journey-selection-and-design": false

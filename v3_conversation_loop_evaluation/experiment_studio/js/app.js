@@ -1,6 +1,11 @@
 /* Experiment Studio · shell, routing and event delegation */
 "use strict";
 
+const EMBEDDED_WORKSPACES = {
+  analysis: { url: "./analysis/index.html", openLabel: "Open full dashboard" },
+  poster: { url: "./analysis/poster.html", openLabel: "Open poster separately" },
+};
+
 const WORKSPACES = [
   { id: "design", name: "Design", title: "Design study",
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="7" height="7" rx="2"/><rect x="14" y="4" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="6" rx="2"/><path d="M17.5 14v6M14.5 17h6"/></svg>' },
@@ -10,6 +15,10 @@ const WORKSPACES = [
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 8h8M8 12h5M8 16h3"/><path d="M14.5 15.5l1.6 1.6 3-3.2"/></svg>' },
   { id: "compare", name: "Compare", title: "Compare results",
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 8h18M3 16h18"/><circle cx="7" cy="8" r="2" fill="currentColor"/><circle cx="12" cy="16" r="2" fill="currentColor"/><circle cx="17" cy="8" r="2" fill="currentColor"/><path d="M12 10v4"/></svg>' },
+  { id: "analysis", name: "Analysis", title: "Research analysis",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16M8 16v-4m4 4V8m4 8v-6m4 6V5"/></svg>' },
+  { id: "poster", name: "Poster", title: "Research poster",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M7 8h10M7 12h3m4 0h3m-10 3h3m4 0h3m-8 3v3m6-3v3"/></svg>' },
 ];
 
 const App = {
@@ -20,9 +29,12 @@ const App = {
   onInput(name, fn, mode) { this.inputs[name] = { fn, mode }; },
   dispatch(name, el) { const fn = this.actions[name]; if (fn) fn(el); },
   go(ws, opts = {}) {
-    this.ws = ws; STORE.ui.ws = ws;
+    this.ws = ws;
+    const embedded = Object.hasOwn(EMBEDDED_WORKSPACES, ws);
+    if (!embedded) STORE.ui.ws = ws;
     if (ws === "compare" && opts.study) { cmpUi().study = opts.study; const st = studyById(opts.study); if (st) cmpUi().shelf = st.product; }
-    closeLayer(); hideSelChip(); persist();
+    closeLayer(); hideSelChip();
+    if (!embedded) persist();
     // Sandboxed previews (origin "null") refuse history updates; the workspace still switches.
     try { if (location.hash !== "#" + ws) history.replaceState(null, "", "#" + ws); } catch (e) { /* no addressable URL here */ }
     this.render(); window.scrollTo(0, 0);
@@ -37,16 +49,29 @@ const App = {
     const shelves = $$("#page .shelf").map((n) => ({ sig: shelfSig(n), left: n.scrollLeft }));
     $("#rail").innerHTML = this.rail();
     $("#topbar").innerHTML = this.topbar();
-    const mod = { design: Design, interviews: Interviews, evaluate: Evaluate, compare: Compare }[this.ws];
-    try {
-      $("#page").innerHTML = mod.render();
-    } catch (err) {
-      // Never leave a workspace unusable: show what failed and offer a reset of this view's saved state.
-      console.error(err);
-      $("#page").innerHTML = `<section class="panel panel-pad" role="alert"><h2>This view hit an error</h2>
-        <p class="muted" style="margin:6px 0 12px">${esc(err.message || String(err))}</p>
-        <p class="small muted" style="margin-bottom:12px">Your reviews, observations and launched runs are not affected. Resetting clears only this workspace's selections.</p>
-        <button class="btn primary" data-action="reset-view">Reset this view</button></section>`;
+    const page = $("#page");
+    page.hidden = Object.hasOwn(EMBEDDED_WORKSPACES, this.ws);
+    for (const [id, { url }] of Object.entries(EMBEDDED_WORKSPACES)) {
+      const workspace = $(`#${id}-workspace`);
+      workspace.hidden = this.ws !== id;
+      if (!workspace.hidden) {
+        // Keep each frame mounted so tab switches preserve filters and zoom.
+        const frame = $(`#${id}-frame`);
+        if (!frame.hasAttribute("src")) frame.setAttribute("src", url);
+      }
+    }
+    if (!page.hidden) {
+      const mod = { design: Design, interviews: Interviews, evaluate: Evaluate, compare: Compare }[this.ws];
+      try {
+        page.innerHTML = mod.render();
+      } catch (err) {
+        // Never leave a workspace unusable: show what failed and offer a reset of this view's saved state.
+        console.error(err);
+        page.innerHTML = `<section class="panel panel-pad" role="alert"><h2>This view hit an error</h2>
+          <p class="muted" style="margin:6px 0 12px">${esc(err.message || String(err))}</p>
+          <p class="small muted" style="margin-bottom:12px">Your reviews, observations and launched runs are not affected. Resetting clears only this workspace's selections.</p>
+          <button class="btn primary" data-action="reset-view">Reset this view</button></section>`;
+      }
     }
     document.title = `${WORKSPACES.find((w) => w.id === this.ws).title} · Experiment Studio`;
     scroller.scrollTop = y;
@@ -80,6 +105,12 @@ const App = {
       <span class="spacer"></span><span class="rail-foot">Northwestern × Accenture</span>`;
   },
   topbar() {
+    const embedded = EMBEDDED_WORKSPACES[this.ws];
+    if (embedded) {
+      const title = WORKSPACES.find((w) => w.id === this.ws).title;
+      return `<div class="title"><h1>${title}</h1></div><span class="grow"></span>
+        <a class="btn sm analysis-open" href="${embedded.url}" target="_blank" rel="noopener">${embedded.openLabel}</a>`;
+    }
     const helper = CONN.helper ? "Local helper" : connReady() ? "Direct" : "Not connected";
     const sync = cloudStateLabel();
     const left = this.ws === "design"
@@ -101,6 +132,8 @@ const App = {
       <p class="muted small">Reviews, observations and launched runs are saved in this browser as you work. Export them to share with the team or keep a copy in the repo's <code>results/</code> folder.</p>
       <div class="count-row"><div class="count"><b>${nRev}</b><span>reviews</span></div><div class="count"><b>${STORE.observations.length}</b><span>observations</span></div><div class="count"><b>${Object.keys(STORE.liveRuns).length}</b><span>launched runs</span></div></div>
       <div class="row wrap"><button class="btn" data-action="export-json">Export everything (JSON)</button><button class="btn" data-action="export-csv">Export scores (CSV)</button>
+        <button class="btn" data-action="export-compare">Export all evaluators side by side (CSV)</button>
+        <button class="btn" data-action="export-rubric">Export new-rubric rationales (CSV)</button>
         <label class="btn" style="cursor:pointer">Import a JSON export<input type="file" accept="application/json" id="importFile" class="sr"/></label>
         <button class="btn" data-action="cloud">Team sync settings</button>
         <button class="btn" data-action="cloud-migrate">Upload local data to team workspace</button></div>`);
@@ -132,6 +165,8 @@ const App = {
     this.on("menu", () => this.menu());
     this.on("export-json", () => exportAll());
     this.on("export-csv", () => exportScoresCsv());
+    this.on("export-compare", () => exportComparisonCsv());
+    this.on("export-rubric", () => exportRubricDetailCsv());
     this.on("new-study", () => { STORE.draft = null; draft(); persist(); this.render(); toast("Started a new study"); });
     this.onInput("study-name", (el) => { draft().name = el.value; persist(); }, "blur-render");
 

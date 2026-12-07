@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Behaviorally Grounded Synthetic Personas for Early Product Testing</title>
+<style>
+:root { color-scheme: light; font: 15px/1.4 system-ui, sans-serif; color: #16313d; background: #ebf0f0; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 0; height: 100dvh; display: flex; flex-direction: column; }
+.toolbar { padding: .65rem 1rem; gap: .4rem; display: flex; flex-wrap: wrap; align-items: center; background: #fff; border-bottom: 1px solid #cddbdc; }
+.toolbar button, .toolbar a { font: inherit; color: inherit; background: #fff; border: 1px solid #809898; border-radius: .45rem; min-height: 2.25rem; padding: .35rem .65rem; text-decoration: none; cursor: pointer; }
+.toolbar button:hover, .toolbar a:hover { background: #e5f3ed; }
+.toolbar button:disabled { opacity: .45; cursor: default; }
+.toolbar output { font-variant-numeric: tabular-nums; min-width: 3.5ch; margin-inline: .25rem; text-align: center; }
+.toolbar a { margin-inline-start: auto; }
+:focus-visible { outline: 2px solid #076b62; outline-offset: -2px; }
+#poster-view { flex: 1; min-height: 0; overflow: auto; }
+#sheet { --gutter: clamp(.5rem, 1.5vw, 1.5rem); min-width: 100%; min-height: 100%; width: max-content; padding: var(--gutter); display: grid; place-items: center; }
+#artwork { display: block; width: 100%; height: auto; background: #fff; box-shadow: 0 4px 16px rgba(22,49,61,.17); }
+</style>
+</head>
+<body>
+<div class="toolbar" role="group" aria-label="Poster zoom and download">
+  <button id="zoom-out" type="button" aria-label="Zoom out" title="Zoom out">−</button>
+  <output id="zoom-label" aria-label="Zoom relative to fit page">100%</output>
+  <button id="zoom-in" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+  <button id="fit-page" type="button">Fit page</button>
+  <a href="Behavioral-Grounding.pdf" download>Download PDF</a>
+</div>
+<main id="poster-view" tabindex="0" aria-label="Scrollable poster">
+  <div id="sheet">
+    <img id="artwork" src="poster.svg" width="3456" height="2592"
+      alt="Behaviorally Grounded Synthetic Personas for Early Product Testing. Use Download PDF for the selectable text and full poster.">
+  </div>
+</main>
+<script>
+const viewport = document.getElementById('poster-view');
+const artwork = document.getElementById('artwork');
+const sheet = document.getElementById('sheet');
+const label = document.getElementById('zoom-label');
+const zoomIn = document.getElementById('zoom-in');
+const zoomOut = document.getElementById('zoom-out');
+const minZoom = .25;
+const maxZoom = 8;
+const zoomStep = 1.25;
+const aspect = Number(artwork.getAttribute('width')) / Number(artwork.getAttribute('height'));
+let zoom = 1;
+
+function showZoom(next, center = true) {
+  const view = viewport.getBoundingClientRect();
+  if (!view.width || !view.height) return;
+  const previous = artwork.getBoundingClientRect();
+  const x = view.left + viewport.clientWidth / 2;
+  const y = view.top + viewport.clientHeight / 2;
+  const originX = center && previous.width ? (x - previous.left) / previous.width : .5;
+  const originY = center && previous.height ? (y - previous.top) / previous.height : .5;
+  const inset = 2 * parseFloat(getComputedStyle(sheet).paddingLeft);
+  const fitWidth = Math.max(1, Math.min(view.width - inset, (view.height - inset) * aspect));
+  zoom = Math.max(minZoom, Math.min(maxZoom, next));
+  artwork.style.width = `${Math.round(fitWidth * zoom)}px`;
+  label.value = `${Math.round(100 * zoom)}%`;
+  zoomIn.disabled = zoom === maxZoom;
+  zoomOut.disabled = zoom === minZoom;
+  const updated = artwork.getBoundingClientRect();
+  viewport.scrollBy(
+    updated.left + originX * updated.width - view.left - viewport.clientWidth / 2,
+    updated.top + originY * updated.height - view.top - viewport.clientHeight / 2,
+  );
+}
+
+zoomIn.addEventListener('click', () => showZoom(zoom * zoomStep));
+zoomOut.addEventListener('click', () => showZoom(zoom / zoomStep));
+document.getElementById('fit-page').addEventListener('click', () => showZoom(1, false));
+const observer = new ResizeObserver(() => showZoom(zoom));
+observer.observe(viewport);
+showZoom(1, false);
+</script>
+</body>
+</html>

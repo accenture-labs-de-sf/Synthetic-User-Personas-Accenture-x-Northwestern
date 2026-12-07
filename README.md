@@ -16,6 +16,7 @@ the biography plus behavioral rules derived from a real person's emotional journ
 This README is the single entry point for the project. It is written so that a new
 teammate, a client reviewer, or an LLM coding assistant can read it top to bottom and
 understand what exists, how it works, where everything lives, and what is still open.
+For the submitted code, live dashboard, and final evaluation rubric, see [Final Submission Links](docs/final-submission-links.md).
 The longer original plan is in [`docs/project-plan.md`](docs/project-plan.md).
 
 ---
@@ -33,21 +34,26 @@ The longer original plan is in [`docs/project-plan.md`](docs/project-plan.md).
 - **Model.** Azure OpenAI `gpt-4o` (API version `2024-12-01-preview`). Endpoint defaults
   are in `v3_conversation_loop_evaluation/experiment_studio/.env.example`. The API key is
   never committed.
-- **Persona.** Filomena Nguyen, a 30-year-old operations manager from Parsons, West
-  Virginia, from the NVIDIA Nemotron-Personas library (uuid
-  `0ee14f548c2c48c99b6ed3d8369e194b`), in three biography lengths.
+- **Personas.** The interview matrix now covers 5 adults from the NVIDIA
+  Nemotron-Personas standard set, each in three biography lengths:
+  Filomena Nguyen (`0ee14f548c2c48c99b6ed3d8369e194b`), Steven Mendez,
+  Victoria Oliver, Amelia Gentry, and Carolina Weatherspoon.
 - **Products tested.** Four products with 7 interview questions each. Three of each
   product's questions show a screenshot.
   - *Subscription Manager*, a banking app feature.
   - *Still*, a mental wellness app.
   - *Cash Flow Planner*.
   - *Common Ground*, a sexual health app.
-- **Current state.** Version 3 (the five-block conversation loop) has **108 saved
-  interviews (756 answers)**. This is the full matrix: 4 products × 3 biography lengths ×
-  (1 baseline + 4 emotional cycles × 2 cue levels). Every grounded interview has a matched
-  baseline. The original 20 are in the V3 dashboard and the other 88 are in
-  `v3_conversation_loop_evaluation/expanded_runs/`. All 108 can be browsed, reviewed and
-  compared in **Experiment Studio**, a local web app.
+- **Current state.** Experiment Studio now has the full matrix for all 5 personas:
+  **540 canonical interviews (3,780 answers)** = 5 personas × 4 products × 3 biography
+  lengths × (1 baseline + 4 cycles × 2 cue levels). There are 4 legacy compatibility
+  session IDs in the source payload, so `DATA.sessions` reports 544 while the UI uses
+  540 canonical runs. All can be browsed, reviewed and compared in Experiment Studio.
+- **LLM judging.** New-rubric judge lanes are active and complete on all generated answers:
+  `llm:claude-opus-5-5-fast:rubric2` and `llm:gpt-6.1-sol:rubric2`
+  (`llm-judge-rubric-2026-11-19`). Legacy Claude judge scores are kept separately.
+- **Demo route.** The client-facing one-screen UI is available at `/demo`, with the
+  five design levers from slide 9 and plain-language controls for non-technical users.
 
 ---
 
@@ -187,15 +193,13 @@ interview studies. It has four workspaces:
 
 - **Design.** Drag blocks into sockets for product, audience, journey, delivery and memory,
   then launch a matched baseline and grounded run.
-- **Interviews.** Pick a product, then pick an interview from a scrollable row of blocks.
+- **Interviews.** Pick a product, persona and interview from a scrollable row of blocks.
   Each block shows the cycle's mood line and its condition, such as "Brief cue" or "Short
   bio with demographics". You can then step through the interview question by question,
-  with the exact prompt split into Blocks A–E. All 756 saved answers are reproduced
+  with the exact prompt split into Blocks A–E. All 3,780 canonical saved answers are reproduced
   exactly from the recorded messages.
-- **Evaluate.** Human scoring on five core criteria (0–3), plus human likeness,
-  contextual responsiveness and separate journey checks. Each human score has a
-  plain-language definition and an illustrative example. The optional LLM-judge
-  lane retains its earlier rubric.
+- **Evaluate.** Blind, anonymized human scoring on five common criteria (0–3) plus journey
+  checks, with an optional LLM-judge lane.
 - **Compare.** The row of blocks has one block per emotional cycle, labelled "Emotional
   cycle N · feeling". Each block has a Brief cue / Detailed cue switch. Click or drag a
   block onto a slot; its matched baseline fills the other. Read score differences per
@@ -207,6 +211,20 @@ The full guide is in
 [`experiment_studio/README.md`](v3_conversation_loop_evaluation/experiment_studio/README.md).
 
 ---
+
+## Client demo UI (new)
+
+In addition to the full research dashboard, there is now a simplified one-screen
+demo UI aimed at non-technical client users:
+
+- **Route:** `/demo` on the same deployment, for example
+  `https://capstone-experimentstudio.vercel.app/demo`.
+- **Goal:** choose one combination of five design levers on one screen, then click
+  **Generate Interview**.
+- **Scope:** generation-focused demo only; it hides historical analysis, prior judged
+  scores and reviewer workflows.
+- **Layout:** matches the slide-9 concept (five levers together), with plain-language
+  labels and option explanations.
 
 ## How the V3 conversation loop works
 
@@ -305,10 +323,24 @@ into 7 stages, one per interview question.
 
 ## Personas and products
 
-- **Persona variants** (Wenjun, `persona_standard_dataset_v3.csv` on the team Drive):
+- **Persona variants** (Wenjun, `persona_standard_dataset_v3.csv` on the team Drive,
+  30 people). Each person has three biography lengths:
   - `full_description`: 100–150 words with age, location, background, hobbies and goals.
   - `short_version_1`: 40–60 words, keeps demographics.
   - `short_version_2`: 35–55 words, work and habits only, with no age, gender or location.
+- **Who is in the dashboard.** All five personas above are fully generated in the
+  same 108-interview matrix each (756 answers each). Children in the source file are
+  still excluded for this project scope. Persona metadata and texts live in
+  `v3_conversation_loop_evaluation/expanded_runs/persona_library.json`.
+- **Generation command.** The session runner defaults to Filomena-only safety mode.
+  Use `--person new` (or explicit slugs) to generate other personas:
+
+  ```sh
+  cd v3_conversation_loop_evaluation/expanded_runs
+  python3 run_missing_sessions.py --dry-run
+  python3 run_missing_sessions.py --person new
+  python3 run_missing_sessions.py --person steven,victoria --workers 6
+  ```
 - **Product packs** (Prakhar's `Product_Interview_Supplier.ipynb`):
   - `subscription-management`, the Subscription Manager in a banking app. Screens appear on
     questions 3, 5 and 6.
@@ -343,20 +375,22 @@ interviews × 7 questions). Each row contains:
 All saved runs used 2 verbatim turns of memory and stated the biography once in Block A.
 The model temperature for these original 20 runs was not recorded.
 
-### Expanded runs (the other 88 interviews)
+### Expanded runs (`expanded_runs/`)
 
-`v3_conversation_loop_evaluation/expanded_runs/` fills in the rest of the matrix:
+`v3_conversation_loop_evaluation/expanded_runs/` now contains generated interviews
+beyond the original V3 dashboard sessions:
 
-- the short-biography baselines and cycles for Subscription Manager and Still;
-- every biography length for Cash Flow Planner and Common Ground.
+- 88 Filomena matrix-completion sessions from earlier work;
+- 432 sessions for the four added personas (108 each).
 
-The original 20 were not re-run.
+The original 20 V3 sessions were not re-run.
 
 - `run_missing_sessions.py` builds the same Block A cards and prompts as
   `src/personas/conversation_loop.py`. It calls Azure `gpt-4o` with temperature 0.7,
   `top_p` 0.9, at most 360 tokens and 2 verbatim turns. It skips any configuration that
   is already saved, so it can be stopped and resumed. Useful flags are `--only` (a
-  comma-separated list of session ids), `--limit` and `--workers`.
+  comma-separated list of session ids), `--limit`, `--workers`, `--person` and
+  `--dry-run`.
 - `expanded_runs.json` is read by `build_studio.py` and merged with the V3 dashboard data.
   If the same session appears in both, the V3 dashboard version is used.
 - `expanded_runs.csv` has the same columns as `conversation_loop_evaluation_runs.csv`.
@@ -389,7 +423,7 @@ v3_conversation_loop_evaluation/
   conversation-loop-evaluation-dashboard.html  V3 dashboard (5 tabs, data embedded)
   conversation_loop_evaluation_runs.csv    All 140 saved answers with exact prompts
   run_dashboard.py                         Local helper for tab 5 live calls
-  expanded_runs/                           88 extra interviews (JSON + CSV) and their runner
+  expanded_runs/                           matrix-generation runner + expanded interviews (JSON + CSV)
   experiment_studio/                       Experiment Studio (source, build, launcher)
 data/, results/                   Local only, git-ignored
 prompts/, evaluation/             Placeholders
@@ -427,11 +461,15 @@ no `pip install`, Node.js or notebook server.
   `js/*.js`, run `python3 build_studio.py`.
 - **Notebooks.** Run them in Colab or locally. They expect the team datasets from the Drive
   and Azure credentials in environment variables.
+- **Client demo UI.** On local launch, open:
+  `http://127.0.0.1:8766/experiment_studio/persona-demo.html`
+  (same server process, separate simplified screen).
 
-Reviews and runs are stored locally and synced to the existing Firebase workspace
-when **Team sync online** is shown. **Data → Export everything (JSON)** makes a backup.
-The [human rubric update notes](v3_conversation_loop_evaluation/experiment_studio/README.md#human-rubric-update---12-november-2026)
-explain the two added score fields, historical-review preservation and tests.
+Experiment Studio always keeps a local browser copy of reviews and runs. For
+team collaboration, enable **Team sync (Firebase)** and point everyone at the
+same workspace id so updates sync in near real time across reviewers. You can
+still use **Data → Export everything (JSON)** for backups and **Export scores
+(CSV)** for analysis.
 
 ---
 
@@ -479,9 +517,12 @@ baselines, and the Cash Flow Planner and Common Ground packs are included.
   `experiment_studio/js/core.js` contains a JavaScript port of `build_card`,
   `build_messages` and `update_session_state`, and must stay in sync with it.
 - `experiment_studio/experiment-studio.html` is a **build output**. Edit `studio.css`,
-  `  studio_template.html` or `js/*.js`, then run `python3 build_studio.py`. The build reads
+  `studio_template.html` or `js/*.js`, then run `python3 build_studio.py`. The build reads
   saved data from `../conversation-loop-evaluation-dashboard.html` and
   `../expanded_runs/expanded_runs.json`, and never changes either.
+- `experiment_studio/persona-demo.html` is also a **build output**. Edit
+  `demo_template.html`, `demo.css` or `demo.js`, then rebuild with
+  `python3 build_studio.py`.
 - Experiment Studio uses its own names for the v3 arms:
   - `coarse` is "Brief cue" with timing "opening turn only".
   - `fine` is "Detailed cue" with timing "every turn, plus full trajectory".

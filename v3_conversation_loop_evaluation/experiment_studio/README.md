@@ -18,14 +18,15 @@ and has four workspaces:
   D question and screen, E reminder), the raw message, and the answer with its
   private thought and state hand-off. The blocks are rebuilt with the same
   logic as `conversation_loop.py` and checked against the recorded message.
-  All 140 saved answers match exactly.
-- **Evaluate.** Opens on "Continue my reviews". Your assignments appear as a
+  All saved answers match exactly.
+- **Evaluate.** Opens on "Continue my reviews". A persona switch chooses whose
+  queue is being scored. Your assignments appear as a
   grid, with questions down the side and interviews across the top, one cell
   per response showing its review status and totals per row and column.
   Interviews carry neutral numbers shuffled for each reviewer, so the grid
   never reveals which one is the baseline. Work in random order (the default),
   question by question, or interview by interview. A list view groups
-  responses by question. Responses are anonymized. Reviewers score five core criteria and two additional measures (human likeness and contextual responsiveness) from 0 to 3, with zero,
+  responses by question. Responses are anonymized. Reviewers score five common criteria from 0 to 3, with zero,
   unscored and not applicable shown as different states. To attach evidence,
   select words in the answer and drag the chip onto a criterion. Common scores
   are locked for audit before the journey cue is revealed for the
@@ -45,7 +46,7 @@ and has four workspaces:
 
 ## Run it locally
 
-### 1. Get the journey design branch
+### 1. Get the final submission branch
 
 You need access to the GitHub repository, Git, Python 3, and a web browser.
 The dashboard uses only Python's standard library: no `pip install`, Node.js,
@@ -60,7 +61,7 @@ git clone --branch journey-selection-and-design https://github.com/accenture-lab
 cd Synthetic-User-Personas-Accenture-x-Northwestern
 ```
 
-If you already have the repository, run these commands from its root instead.
+If you already have a checkout with `origin` pointing to this Accenture repository, run these commands from its root instead.
 Save or commit any work in progress before switching branches.
 
 ```sh
@@ -100,6 +101,15 @@ terminal window open while you work; press Ctrl+C to stop the server.
 The top bar should show **Local helper**. This confirms the browser can reach
 the local server; it does not confirm that Azure credentials work. Open
 **Interviews** to browse the saved runs without making a model call.
+
+### 2b. Open the simplified client demo UI
+
+The same build now includes a one-screen, non-technical demo experience:
+
+- local URL: `http://127.0.0.1:8766/experiment_studio/persona-demo.html`
+- deployed URL: `/demo` (for example `https://capstone-experimentstudio.vercel.app/demo`)
+
+This route focuses only on choosing a combination and generating interviews.
 
 ### 3. Enable live interviews and the LLM judge (optional)
 
@@ -143,18 +153,38 @@ You can also enter the key directly in **Model connection** without creating
 
 ### 4. Save and share your work
 
-Reviews, observations, and new runs are saved in that browser's local storage.
-When **Team sync online** is shown, the existing Firebase workspace also shares
-evaluations with the team. GitHub does not store these evaluations. Use **Data → Export
-everything (JSON)** to back up or share your work; the recipient can use
-**Data → Import a JSON export**. Use **Export scores (CSV)** for a score table.
+By default, reviews, observations, and new runs are saved in that browser's
+local storage. Use **Data → Export everything (JSON)** to back up or share your
+work manually, and **Export scores (CSV)** for a score table.
 
-Continue using the same browser profile and local URL, including its port.
-A different browser, port, or direct-file URL has separate local storage; cloud
-reviews become available when connected to the same Firebase workspace. Export
-your work before changing these or clearing browser data. A teammate must
-start the dashboard on their own computer; your `127.0.0.1` URL points only
-to your computer.
+For team-wide live syncing, configure **Team sync (Firebase)** from the top bar
+or from **Data**, then enable it. Once enabled, all reviewers in the same
+workspace id see each other's updates in near real time, and work persists
+after refresh or closing the tab.
+
+When running local-only mode, continue using the same browser profile and local
+URL, including its port. A different browser, port, or direct-file URL has
+separate storage.
+
+### 5. Publish for shared team evaluation (Vercel + Firebase)
+
+1. **Create Firestore** in a Firebase project (Native mode).
+2. **Apply rules** from `firebase/firestore.rules` after replacing
+   `REPLACE_WITH_TEAM_PASSCODE`.
+3. **Deploy Studio to Vercel** with root directory
+   `v3_conversation_loop_evaluation/experiment_studio`.
+4. In Vercel project environment variables, set:
+   - `STUDIO_FIREBASE_ENABLED=true`
+   - `STUDIO_FIREBASE_WORKSPACE_ID=<team workspace id>`
+   - `STUDIO_SHARED_PASSCODE=<same passcode used in rules>`
+   - `STUDIO_FIREBASE_API_KEY`, `STUDIO_FIREBASE_AUTH_DOMAIN`,
+     `STUDIO_FIREBASE_PROJECT_ID`, `STUDIO_FIREBASE_APP_ID`,
+     `STUDIO_FIREBASE_STORAGE_BUCKET`, `STUDIO_FIREBASE_MESSAGING_SENDER_ID`
+5. Redeploy. The build injects these values into `experiment-studio.html`, so
+   reviewers only need the URL.
+
+The first reviewer can use **Upload local data now** in Team sync settings to
+seed Firestore from existing local browser data.
 
 ### If something does not open
 
@@ -177,7 +207,8 @@ use the launcher above for live model calls and a consistent local URL.
 The source is `studio_template.html`, `studio.css` and the files in `js/`.
 `build_studio.py` inlines them with the saved interviews, journeys, product
 packs and screens it reads from `../conversation-loop-evaluation-dashboard.html`.
-The v3 files are only read, never changed.
+If Firebase env variables are set, it also embeds the default Team sync
+configuration in the built page. The v3 files are only read, never changed.
 
 ```
 python3 build_studio.py
@@ -188,11 +219,16 @@ python3 build_studio.py
 | `Start Experiment Studio.command` | Double-click launcher for macOS |
 | `run_studio.py` | Local server: rebuilds, serves, opens the browser, relays model calls, reads `.env` |
 | `.env.example` | Template for the local Azure settings; copy to `.env` |
+| `vercel.json` | Vercel static-host config (routes `/` to `experiment-studio.html`, `/demo` to `persona-demo.html`) |
+| `demo_template.html`, `demo.css`, `demo.js` | Source for the simplified one-screen client demo UI |
+| `firebase/firestore.rules` | Firestore rules template for no-login team syncing |
+| `firebase/schema.md` | Firestore document schema used by Team sync |
 | `js/core.js` | Data model, storage, drag-and-drop engine, twin rail, and a port of `build_card`, `build_messages` and `update_session_state` from `src/personas/conversation_loop.py`. Also the live runner and LLM judge. |
 | `js/design.js` | Design study workspace |
 | `js/interviews.js` | Interviews workspace: prompt blocks A–E and answers per question |
 | `js/evaluate.js` | Evaluate workspace |
 | `js/compare.js` | Compare results workspace |
+| `analysis/` | Published read-only grounding analysis and its supporting pages |
 | `js/app.js` | Shell, routing, event delegation |
 
 ## How the saved v3 runs map onto the new settings
@@ -210,23 +246,31 @@ temperature, token limit and input versions.
 
 ## Expanded saved runs
 
-The original v3 dashboard covers 20 interviews on two products. The other 88
-interviews in the full matrix were generated with the same loop and settings,
-and are stored separately in `../expanded_runs/`. The full matrix is:
+The original v3 dashboard covers 20 interviews on two products. The
+`../expanded_runs/` folder now contains:
+
+- 88 matrix-completion sessions for Filomena from earlier work;
+- 432 sessions for the 4 added personas (108 each).
+
+Studio now serves the full canonical matrix: 5 personas × 108 sessions each =
+540 interviews (3,780 answers). The full matrix design is:
 
 - 4 products;
 - 3 persona variants;
 - for each product and persona, a baseline plus 4 cycles × brief and detailed
   cues.
 
-So every product now has a matched baseline for every persona, including the
-short-persona runs S7 and S8.
+So every product now has a matched baseline for every persona and biography
+variant.
 
 - `expanded_runs/run_missing_sessions.py` builds the same Block A cards and
   prompts as `src/personas/conversation_loop.py`. Its settings are temperature
   0.7, `top_p` 0.9, 360 tokens and two verbatim turns. It skips any
   configuration already in the v3 dashboard or in `expanded_runs.json`, so it
   can be stopped and resumed.
+- It supports `--person` (`filomena`, `steven`, `victoria`, `amelia`,
+  `carolina`, or `new`) and `--dry-run` to print pending sessions without
+  model calls.
 - It reads the Cash Flow Planner and Common Ground packs from
   `expanded_runs/inputs/`. This folder is git-ignored. Unzip
   `product_interview_inputs.zip` from the team Drive (Product → Product specs
@@ -237,16 +281,23 @@ short-persona runs S7 and S8.
 - `build_studio.py` merges `expanded_runs.json` into the page when the file
   exists. Sessions from the v3 dashboard win on any id clash.
 
-New session ids follow the existing pattern:
+New session ids follow the existing pattern. Filomena Nguyen keeps the original
+ids. Each additional person prefixes that id with a slug, for example
+`steven_C3_sexual_fine_short_behavioral`.
 
 - `B_<product>_text_only_<persona>` for baselines, for example
   `B_cashflow_text_only_full`;
 - `C<n>_<product>_<arm>_<persona>` for grounded runs, for example
   `C3_sexual_fine_short_behavioral`.
 
+`persona_library.json` holds the five active adult personas from
+`persona_standard_dataset_v3.csv` on the team Drive. The dashboard lists them
+in Design, Interviews, Evaluate, and Compare.
+
 ```
 cd v3_conversation_loop_evaluation/expanded_runs
-/opt/miniconda3/bin/python run_missing_sessions.py   # needs numpy, pandas, Pillow
+python3 run_missing_sessions.py --dry-run
+python3 run_missing_sessions.py --person new
 ```
 
 The Azure key comes from `AZURE_OPENAI_API_KEY`, `experiment_studio/.env`, or
@@ -254,45 +305,54 @@ the team Drive notebook the original runs used. It is kept in memory only.
 
 ## Where data lives
 
-Reviews, observations and launched runs are saved in the browser's local
-storage. The recovered deployment configuration also connects to the existing
-Firebase team workspace. **Team sync online** confirms that cloud sync is active;
-the **Data** menu opens sync settings and exports JSON backups or scores as CSV.
+Reviews, observations and launched runs are always saved locally in the
+browser. When Team sync is enabled, the same data is also merged into Firestore
+(`studioWorkspaces/<workspaceId>`) and streamed back to all connected
+reviewers. The **Data** menu still exports everything as JSON (which can be
+imported elsewhere) or exports scores as CSV, for example into `results/`.
+Automated judge lanes are intentionally excluded from browser `localStorage`
+to avoid quota exhaustion; those heavy results are read from Firestore shards.
 
-### Human rubric update - 12 November 2026
+## LLM judges (rubric document)
 
-The five core criteria keep their existing IDs: `persona`, `conversation`,
-`specificity`, `consequence` and `insight`. The additional measures use
-`likeness` (human likeness) and `context` (contextual responsiveness). Both apply
-to baseline and grounded answers and appear separately in Compare results.
-Definitions, boundaries and illustrative examples are shown beside each 0-3
-choice. The three existing journey checks also have clearer guidance and examples.
-The factual-concern flag is unchanged; insight eligibility remains deferred.
+Two judges score every answer the team has evaluated using
+`../LLM-judge-rubric-and-instructions.docx`, version `llm-judge-rubric-2026-11-19`:
+Claude (`claude-opus-5-5-fast`) and GPT-6.1 (`gpt-6.1-sol`), both on the
+team's Azure resource through the backend proxy, which holds the key.
 
-New human reviews record `rubricVersion: 2026-11-12-human-v2`. Historical reviews
-are not converted, relabeled or backfilled. Missing new ratings remain unscored.
-On a completed review, **Submit additional measures** saves just the two new
-ratings and their `additionalAudit`, `additionalSubmittedAt` and
-`additionalRubricVersion`, retaining the original scores, submission times and
-common audit. This does not turn historical core scores into scores under the
-new guidance. Automated judge prompts retain their earlier criteria and anchors.
+- **Two passes, as the rubric requires.** A blinded common pass scores persona,
+  conversation, specificity, consequence, insight, likeness and context. It
+  sees the profile, earlier and current questions and answers, and the
+  screens shown up to that turn, with neutral IDs and no condition or journey
+  details. A separate journey pass scores cue_fit, substance and trajectory
+  for grounded interviews, using the exact behavior rules, state lines,
+  timing and transition. Baseline journey checks are `not_applicable`.
+- **Checked before saving.** Every criterion must be returned once with a valid
+  status, and every quote must appear in the cited source. Q1 conversation
+  and trajectory must be `not_applicable`. Scored trajectories and
+  conversation deductions must quote the earlier answer. Invalid replies are
+  retried with the problems listed. Nothing partial is stored.
+- **Earlier scores are kept.** The previous Claude run stays in
+  `llm:claude-opus-5-5-fast`. New scores go to `llm:claude-opus-5-5-fast:rubric2`
+  and `llm:gpt-6.1-sol:rubric2`, stored in per-product shard documents. Filomena
+  keeps the original product shard IDs, and each added persona uses a persona
+  code in the shard ID (for example `-st-`, `-vi-`, `-am-`, `-ca-`) so all judge
+  docs stay under Firestore's 1 MiB document limit.
+- **Latest status.** The four new personas are fully judged in both new-rubric
+  lanes (3,024 answers per lane). The old Claude lane remains unchanged.
 
-No new Firestore table, collection, document, SQL column or manual row is needed.
-The existing workspace document stores reviews in `payload.reviews`. Each review
-can hold two more score maps, `scores.likeness` and `scores.context`, in the same
-shape as the current criteria: `{v, evidence, note}`. They are written only when
-a reviewer explicitly records them. There is no database migration or bulk update.
+Open any response in **Evaluate** to compare Human, Claude (previous), Claude
+(new), GPT-6.1 (new) and Jev side by side; hover a score for its rationale.
+**Data → Export all evaluators side by side (CSV)** and **Export new-rubric
+rationales (CSV)** download the results. From a terminal:
 
-The Firebase configuration and sync implementation were recovered from the
-deployed page; rebuilding now retains the existing workspace connection and SDK
-imports. Development checks use isolated in-memory records and a browser preview
-with Firebase and persistence disabled. They must not run against real evaluations.
-
-Run the preservation and rubric checks with:
-
-```sh
-python3 build_studio.py
-node --test tests/human_rubric.test.cjs
+```
+python3 tools/extract_rubric.py && python3 build_studio.py   # after editing the .docx
+node tools/run_rubric_judges.cjs                             # score any pending answers
+node tools/run_rubric_judges.cjs --products cash-flow-planning,sexual-health   # every answer of these products
+node tools/run_rubric_judges.cjs --people steven,victoria,amelia,carolina --judges claude2,gpt2
+node tools/export_scores.cjs                                 # write the CSVs to exports/
+node --test tests/*.cjs
 ```
 
 ## How comparisons stay matched
@@ -323,3 +383,34 @@ have different numbers of interviews.
 - "Load illustrative scores" in Compare fills clearly flagged placeholder
   scores so the view can be explored before real reviews exist. Remove them
   before reading any result.
+
+
+### Research analysis workspace
+
+Open **Analysis** in the sidebar, or add `#analysis` to the Studio URL. Its
+entry point is `analysis/index.html`, restored from the November 30 checkpoint
+`b130ba6`. It includes **Prototype Tests**, **Actionable Feedback**, and
+**Lost Detail**, alongside both judges' detailed charts, question and journey
+filters, and full answer pairs. **Open poster** links to the separate viewer.
+
+Update `analysis/index.html` only for an intentional Analysis release. The
+Studio shell build uses `python3 build_studio.py` and leaves this page in place.
+
+### Poster workspace
+
+Open **Poster** in the sidebar, or add `#poster` to the Studio URL. Use **−**,
+**+**, and **Fit page** to inspect the approved poster, then scroll to pan.
+The viewer also offers the print PDF for download.
+
+For a poster update, open the standalone `dist/print-poster.html` from the
+poster source project's `python3 build.py` command, then save it as a one-page
+48 × 36 inch PDF. From the Experiment Studio folder, run the poster publisher
+with Poppler's `pdfinfo` and `pdftocairo` available:
+
+```sh
+python3 publish_poster.py /absolute/path/to/approved-poster.pdf
+git add -- analysis/Behavioral-Grounding.pdf analysis/poster.svg
+```
+
+The publisher prepares the PDF and SVG together. Those are the two files to
+commit for a poster-only release.

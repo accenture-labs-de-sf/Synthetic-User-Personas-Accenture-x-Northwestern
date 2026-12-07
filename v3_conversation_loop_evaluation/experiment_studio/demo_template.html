@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Persona Interview Demo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+/*__DEMO_CSS__*/
+</style>
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><div class="brand"><span class="brand-mark">S</span><span>Synthetic Personas <small>Experiment Studio</small></span></div><span class="brand-partners">NORTHWESTERN <span>×</span> ACCENTURE</span></div></header>
+<main class="demo-shell">
+  <header class="hero">
+    <div><p class="eyebrow">BEHAVIORALLY GROUNDED SYNTHETIC PERSONAS</p>
+    <h1>Design your experiment</h1>
+    <p class="sub">Explore how behavioral grounding shapes product feedback. Choose a configuration for each of the five design levers, then generate an interview.</p></div>
+    <div class="hero-aside"><strong>How it works</strong><p>We combine a persona with an emotional journey from real human data to simulate a product interview.</p></div>
+  </header>
+  <div class="section-heading"><div><p class="eyebrow">EXPERIMENT DESIGN</p><h2>Five levers, one interview</h2></div><p>Select the options you want to explore</p></div>
+  <section class="lever-grid" aria-label="Experiment configuration">
+    <article class="lever" id="lever-product"></article>
+    <article class="lever" id="lever-persona"></article>
+    <article class="lever" id="lever-journey"></article>
+    <article class="lever" id="lever-design"></article>
+    <article class="lever" id="lever-conversation"></article>
+  </section>
+  <section class="action-card" aria-label="Generate interview">
+    <div class="summary" id="summary"></div>
+    <div class="action-side"><button id="runBtn" class="btn primary">Generate interview</button><button id="resetBtn" class="btn ghost">Clear demo runs</button><p class="hint" id="statusLine" role="status" aria-live="polite"></p></div>
+  </section>
+  <section class="results" id="results" aria-live="polite"></section>
+</main>
+
+<script>window.STUDIO_DATA = /*__DATA__*/;</script>
+<script>window.STUDIO_CLOUD_DEFAULT = /*__CLOUD__*/;</script>
+<script>window.STUDIO_DEMO_SERVER_CONNECTION = true;</script>
+<script src="js/core.js"></script>
+<script>
+/*__DEMO_JS__*/
+</script>
+</body>
+</html>

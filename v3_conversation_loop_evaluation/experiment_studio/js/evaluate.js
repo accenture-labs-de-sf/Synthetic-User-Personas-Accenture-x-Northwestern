@@ -1,12 +1,33 @@
 /* Experiment Studio · Evaluate workspace */
 "use strict";
 
+function studyGrounded(study) { return study && runById(study.groundedRuns[0]); }
+function studyPerson(study) {
+  const g = studyGrounded(study);
+  return g ? personaById(g.cfg.persona).person : "";
+}
+function studyVariant(study) {
+  const g = studyGrounded(study);
+  if (!g) return "";
+  return personaById(g.cfg.persona).variantId || g.cfg.persona;
+}
+function studiesForPerson(personId) {
+  return Object.values(allStudies()).filter((s) => s.baselineRuns.length && studyPerson(s) === personId);
+}
+function defaultEvalScope(personId) {
+  return studiesForPerson(personId).filter((s) => s.product === "subscription-management" && studyVariant(s) === "full_description").map((s) => s.id);
+}
 function evalUi() {
-  STORE.ui.eval = STORE.ui.eval || { view: "home", item: null, open: "persona", scope: null, support: null, filter: "todo", progress: "mine" };
+  STORE.ui.eval = STORE.ui.eval || { view: "home", item: null, open: "persona", scope: null, support: null, filter: "todo", progress: "mine", person: "filomena" };
   const u = STORE.ui.eval;
   if (u.scope) u.scope = u.scope.filter((id) => studyById(id));
   if (u.item && !itemContext(u.item)) { u.item = null; u.view = "home"; }
-  if (!Array.isArray(u.scope)) u.scope = Object.values(allStudies()).filter((s) => s.product === "subscription-management" && s.baselineRuns.length && (runById(s.groundedRuns[0]) || {}).cfg?.persona === "full_description").map((s) => s.id);
+  if (!catalogPeople().some((p) => p.id === u.person)) {
+    const first = (u.scope || []).map(studyById).find(Boolean);
+    const inferred = first && studyPerson(first);
+    u.person = catalogPeople().some((p) => p.id === inferred) ? inferred : "filomena";
+  }
+  if (!Array.isArray(u.scope)) u.scope = defaultEvalScope(u.person);
   return u;
 }
 function queueSet() {
@@ -73,6 +94,13 @@ function humanReviewsForItem(itemIdStr) {
     .map((x) => ({ ...x, name: reviewerNameFromKey(x.ek), st: reviewStage(x.r) }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
+function scoreText(v) {
+  if (v == null) return "—";
+  if (v === "na" || v === "n/a") return "N/A";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
 function teammateHover(itemIdStr) {
   const hs = humanReviewsForItem(itemIdStr);
   if (!hs.length) return "No teammate reviews yet";
@@ -85,6 +113,24 @@ function laneStage(itemIdStr, lane) {
   const revs = reviewsFor(itemIdStr).filter((x) => lane === "all" || x.lane === lane);
   return revs.reduce((best, x) => strongerStage(best, reviewStage(x.r)), "none");
 }
+function llmReviewComplete(itemIdStr, ek) {
+  const rev = STORE.reviews[ek] && STORE.reviews[ek][itemIdStr];
+  if (!rev || !rev.implSubmittedAt) return false;
+  const it = itemContext(itemIdStr);
+  if (!it) return false;
+  const needed = [...JUDGE_COMMON, ...(it.run.cfg.arm === "grounded" ? JUDGE_IMPL : [])];
+  return needed.every((c) => {
+    const s = rev.scores && rev.scores[c.id];
+    if (!s) return false;
+    if (typeof s.note === "string" && s.note.includes("Fallback: model did not return this score.")) return false;
+    return scoreVal(rev, c.id) !== undefined;
+  });
+}
+function judgeQueueStats(items, ek = PREVIOUS_JUDGE_KEY) {
+  const doneSet = new Set(items.filter((id) => llmReviewComplete(id, ek)));
+  const pending = items.filter((id) => !doneSet.has(id));
+  return { ek, total: items.length, done: doneSet.size, pending: pending.length, next: pending[0] || null };
+}
 
 const Evaluate = {
   render() {
@@ -95,6 +141,7 @@ const Evaluate = {
 
   home(u) {
     const items = queueItems();
+    const judge = judgeQueueStats(items);
     const mine = items.map((id) => ({ id, st: reviewStage(myReview(id)) }));
     const mineOf = Object.fromEntries(mine.map((x) => [x.id, x.st]));
     const mode = u.progress || "mine";
@@ -110,6 +157,7 @@ const Evaluate = {
       <div class="stack">
         <section class="resume">
           <div class="spread"><h2>Continue my reviews</h2><span class="small" style="color:#b7b4d0">${items.length} responses in your queue</span></div>
+          <div class="row wrap" style="margin-top:10px"><span class="small faint">Persona</span><div class="seg" role="group" aria-label="Persona">${catalogPeople().map((p) => `<button data-action="eval-person" data-person="${esc(p.id)}" aria-pressed="${u.person === p.id}" title="${esc(p.role || p.name)}">${esc(p.name)}</button>`).join("")}</div></div>
           <div class="prog-big" aria-hidden="true"><i style="width:${(100 * done) / Math.max(1, items.length)}%"></i><i class="half" style="width:${(100 * half) / Math.max(1, items.length)}%"></i></div>
           ${nameMissing ? `<p style="color:#cfcce3">Add your name on the right so your scores are kept apart from other reviewers'.</p>` : next
             ? `<div class="row"><button class="btn primary" data-action="open-item" data-id="${esc(next.id)}">${next.st === "none" ? "Start" : "Resume"} ${anonCode(next.id)}</button>
@@ -141,28 +189,118 @@ const Evaluate = {
       <aside class="stack">
         <section class="panel panel-pad stack">
           <h3>Reviewing as</h3>
-          <div class="seg" role="group" aria-label="Reviewer lane">${[["human", "Human reviewer"], ["jev", "Jev"]].map(([k, l]) => `<button data-action="lane" data-lane="${k}" aria-pressed="${STORE.reviewer.lane === k}">${l}</button>`).join("")}</div>
-          ${STORE.reviewer.lane === "human" ? `<div class="field"><label for="revName">Your name</label><input id="revName" data-bind="reviewer-name" value="${esc(STORE.reviewer.name)}" placeholder="First name"/></div>` : `<p class="small muted">Scores entered here are filed under Jev.</p>`}
+          <div class="seg" role="group" aria-label="Reviewer lane">${[["human", "Human reviewer"], ["jev", "Jev"], ["llm", "LLM judge"]].map(([k, l]) => `<button data-action="lane" data-lane="${k}" aria-pressed="${STORE.reviewer.lane === k}">${l}</button>`).join("")}</div>
+          ${STORE.reviewer.lane === "human"
+            ? `<div class="field"><label for="revName">Your name</label><input id="revName" data-bind="reviewer-name" value="${esc(STORE.reviewer.name)}" placeholder="First name"/></div>`
+            : STORE.reviewer.lane === "jev"
+              ? `<p class="small muted">Scores entered here are filed under Jev.</p>`
+              : `<p class="small muted">Automated judges are run from the LLM judges panel below. Scores cannot be entered by hand in this lane.</p>`}
         </section>
         <section class="panel panel-pad">
           <h3 style="margin-bottom:10px">Queue coverage by evaluator</h3>
           <div class="lanes">${EVALUATORS.map((ev) => {
             const full = items.filter((id) => reviewsFor(id).some((x) => x.lane === ev.id && x.r.implSubmittedAt)).length;
             const part = items.filter((id) => reviewsFor(id).some((x) => x.lane === ev.id && !x.r.implSubmittedAt && x.r.commonSubmittedAt)).length;
-            return `<div class="lane"><span>${ev.name}</span><div class="bar" title="${full} complete, ${part} with common scores only"><i style="width:${(100 * full) / Math.max(1, items.length)}%"></i><i class="part" style="width:${(100 * part) / Math.max(1, items.length)}%"></i></div><span class="small faint">${full}/${items.length}</span></div>`;
+            return `<div class="lane"><span title="${esc(ev.name)}">${esc(ev.short || ev.name)}</span><div class="bar" title="${full} complete, ${part} with common scores only"><i style="width:${(100 * full) / Math.max(1, items.length)}%"></i><i class="part" style="width:${(100 * part) / Math.max(1, items.length)}%"></i></div><span class="small faint">${full}/${items.length}</span></div>`;
           }).join("")}</div>
           <p class="tiny faint" style="margin-top:10px">This shows completion only. Completed reviews can still disagree, and Compare results shows where they do.</p>
         </section>
         ${this.scopePanel(u)}
+        ${this.rubricPanel(items)}
         <section class="panel panel-pad stack">
-          <h3>LLM judge</h3>
-          <p class="small muted">Scores every response in this queue with the same rubric, blinded the same way. Its results sit in their own lane.</p>
-          ${JUDGE.running ? `<div class="row"><div class="grow"><div class="lane"><span class="small">Scoring</span><div class="bar"><i style="width:${(100 * JUDGE.done) / Math.max(1, JUDGE.total)}%"></i></div><span class="small">${JUDGE.done}/${JUDGE.total}</span></div></div><button class="btn sm" data-action="judge-stop">Stop</button></div>`
-            : `<button class="btn" data-action="judge-run">${connReady() ? "Run the LLM judge on this queue" : "Connect a model to run the judge"}</button>`}
-          ${JUDGE.error ? `<div class="note warn small">${esc(JUDGE.error)}</div>` : ""}
+          <details>
+            <summary class="small" style="cursor:pointer"><b>Claude (previous rubric)</b> · ${judge.done}/${judge.total} scored · read only</summary>
+            <p class="tiny faint" style="margin-top:8px">The earlier Claude scores stay in their own lane (${esc(PREVIOUS_JUDGE_KEY)}) and are never overwritten. They appear next to the new judges when you open a response.</p>
+            ${JUDGE.running ? `<div class="row"><div class="grow"><div class="lane"><span class="small">Summaries</span><div class="bar"><i style="width:${(100 * JUDGE.done) / Math.max(1, JUDGE.total)}%"></i></div><span class="small">${JUDGE.done}/${JUDGE.total}</span></div></div><button class="btn sm" data-action="judge-stop">Stop</button></div>`
+              : `<div class="row wrap" style="margin-top:6px"><button class="btn ghost sm" data-action="judge-summaries" ${connReady() ? "" : "disabled"}>Generate interview summaries</button></div>`}
+            ${JUDGE.error ? `<div class="note warn small">${esc(JUDGE.error)}</div>` : ""}
+            ${JUDGE.last ? `<div class="note small">${esc(JUDGE.last)}</div>` : ""}
+            ${this.judgeSummaryPanel(items)}
+          </details>
         </section>
       </aside>
     </div>`;
+  },
+  judgeSummaryPanel(items) {
+    const c = getConn();
+    const ek = judgeLaneKey(c);
+    const rows = [];
+    const seen = new Set();
+    items.forEach((id) => {
+      const { runId } = parseItem(id);
+      if (seen.has(runId)) return;
+      seen.add(runId);
+      const row = STORE.judgeSummaries[ek] && STORE.judgeSummaries[ek][runId];
+      if (!row || !row.text) return;
+      rows.push({ runId, row });
+    });
+    if (!rows.length) return `<p class="tiny faint">Interview-level summaries appear here after the batch judge run finishes.</p>`;
+    return `<div class="stack">${rows.map(({ runId, row }) => `<div class="note"><div class="small"><b>${esc(anonCode(runId + "#0").replace("Q1", "Interview"))}</b> · ${esc(fmtTime(row.at || ""))}</div><div class="small" style="white-space:pre-wrap;margin-top:4px">${esc(row.text)}</div></div>`).join("")}</div>`;
+  },
+  /* Every evaluator's score for one response, criterion by criterion. Hover a cell for the rationale. */
+  judgeComparison(id, it, teamRows) {
+    const lane = (ek) => (STORE.reviews[ek] && STORE.reviews[ek][id]) || null;
+    const submitted = teamRows.filter((x) => x.r.commonSubmittedAt && !x.r.demo).length;
+    const cols = [
+      { name: "Human (submitted median)", sub: `${submitted} submitted reviewer${submitted === 1 ? "" : "s"}`, human: true },
+      { name: "Claude", sub: "previous rubric", rev: lane(PREVIOUS_JUDGE_KEY) },
+      ...RUBRIC_JUDGES.map((j) => ({ name: j.name.replace(" (new rubric)", ""), sub: "new rubric", rev: lane(j.key), rubric: true })),
+      { name: "Jev", sub: "", rev: lane("jev") },
+    ];
+    const crits = [...COMMON, ...(it.run.cfg.arm === "grounded" ? IMPL : [])];
+    const cell = (col, cid) => {
+      if (col.human) return `<td><b>${esc(scoreText(humanScoreSummary(id, cid).value))}</b></td>`;
+      const s = col.rev && col.rev.scores && col.rev.scores[cid];
+      if (!s) return `<td class="faint">—</td>`;
+      const label = s.status === "insufficient_evidence" ? "Insuff." : scoreText(s.v);
+      const tip = [s.status && s.status !== "scored" ? s.status.replace("_", " ") : "", s.note || "", ...(s.evidence || []).map((e) => `“${e.text}”`)].filter(Boolean).join("\n");
+      return `<td title="${esc(tip)}"><b>${esc(label)}</b></td>`;
+    };
+    const rubricRevs = RUBRIC_JUDGES.map((j) => ({ j, rev: lane(j.key) })).filter((x) => x.rev);
+    return `<section class="panel panel-pad">
+      <div class="spread"><h3>All evaluators on this response</h3><span class="small faint">${crits.length} criteria · hover a score for its rationale</span></div>
+      <div class="judge-table-wrap"><table class="judge-table">
+        <thead><tr><th>Criterion</th>${cols.map((c) => `<th>${esc(c.name)}<span class="tiny faint">${esc(c.sub)}</span></th>`).join("")}</tr></thead>
+        <tbody>${crits.map((c) => `<tr><td class="crit-name">${esc(c.name)}</td>${cols.map((col) => cell(col, c.id)).join("")}</tr>`).join("")}</tbody>
+      </table></div>
+      <details class="human-ratings-breakdown">
+        <summary>Individual human scores and reviewer counts</summary>
+        <div class="human-ratings-grid">${crits.map((c) => `<div><b class="tiny">${esc(c.name)}</b>${humanRatingDetails(id, c.id)}</div>`).join("")}</div>
+      </details>
+      <p class="tiny faint" style="margin-top:6px">— = no score recorded. N/A = not applicable (for example conversation consistency at Q1). Insuff. = the judge found a required input missing. Human medians exclude drafts, N/A and missing scores. The previous Claude run did not score human likeness or contextual responsiveness.</p>
+      ${rubricRevs.length ? `<details style="margin-top:8px"><summary class="small" style="cursor:pointer">New-rubric rationales and factual flags</summary>
+        <div class="stack" style="margin-top:8px">${crits.map((c) => `<div class="small"><b>${esc(c.name)}</b>${rubricRevs.map(({ j, rev }) => {
+          const s = rev.scores && rev.scores[c.id]; if (!s) return "";
+          return `<div class="tiny" style="margin-top:2px"><b>${esc(j.short)} · ${esc(s.status === "insufficient_evidence" ? "Insuff." : scoreText(s.v))}</b> — ${esc(s.note || "")}${s.implication ? ` <i>Implication: ${esc(s.implication)}</i>` : ""}</div>`;
+        }).join("")}</div>`).join("")}
+        ${rubricRevs.map(({ j, rev }) => (rev.factualFlags || []).length ? `<div class="note warn tiny"><b>${esc(j.short)} factual flags:</b> ${rev.factualFlags.map((f) => `${esc(f.claim)} — ${esc(f.concern)}`).join("<br/>")}</div>` : "").join("")}
+        </div></details>` : ""}
+    </section>`;
+  },
+  /* New-rubric judges: progress on this queue and a way to fill any gaps. Results sync to the whole team. */
+  rubricPanel(items) {
+    const rows = RUBRIC_JUDGES.map((j) => {
+      const st = RUBRIC_RUN[j.id];
+      const lane = STORE.reviews[j.key] || {};
+      const done = items.filter((id) => rubricReviewComplete(lane[id])).length;
+      const pending = items.length - done;
+      return `<div class="stack" style="gap:6px">
+        <div class="spread"><b class="small">${esc(j.name)}</b><span class="small faint">${done}/${items.length} scored</span></div>
+        <div class="row"><div class="lane grow" style="grid-template-columns:minmax(0,1fr)"><div class="bar"><i style="width:${(100 * (st.running ? st.done : done)) / Math.max(1, items.length)}%"></i></div></div>
+          ${st.running ? `<button class="btn sm" data-action="rubric-stop" data-j="${j.id}">Stop</button>`
+            : `<button class="btn sm" data-action="rubric-run" data-j="${j.id}" ${pending ? "" : "disabled"}>${pending ? `Score ${pending} pending` : "All scored"}</button>`}</div>
+        ${st.last ? `<p class="tiny faint">${esc(st.last)}</p>` : ""}
+        ${st.errors.length ? `<div class="note warn tiny">${st.errors.slice(0, 3).map(esc).join("<br/>")}${st.errors.length > 3 ? `<br/>…and ${st.errors.length - 3} more` : ""}</div>` : ""}
+      </div>`;
+    }).join("");
+    const shardErr = CloudSync.state.shardError;
+    return `<section class="panel panel-pad stack">
+      <h3>LLM judges · new rubric</h3>
+      <p class="small muted">Claude and GPT-6.1 score each answer with the rubric document (${esc(JUDGE_RUBRIC_VERSION)}): a blinded pass for the seven common criteria, then a separate journey pass for grounded interviews. The earlier Claude scores are kept unchanged.</p>
+      ${rows}
+      <p class="tiny faint">Scores save to the shared workspace, so everyone on the team sees them. Open any response to compare them with human, Jev and earlier Claude scores.</p>
+      ${shardErr ? `<div class="note warn tiny">Judge sync: ${esc(shardErr)}</div>` : ""}
+    </section>`;
   },
 
   /* Questions down, blinded interviews across: the whole queue at a glance. */
@@ -221,21 +359,23 @@ const Evaluate = {
 
   /* Which studies feed the queue: journeys by cue detail, per product. */
   scopePanel(u) {
-    const studies = Object.values(allStudies()).filter((s) => s.baselineRuns.length);
+    const person = catalogPeople().find((p) => p.id === u.person) || catalogPeople()[0];
+    const studies = studiesForPerson(u.person);
     const byProduct = {};
     studies.forEach((s) => (byProduct[s.product] = byProduct[s.product] || []).push(s));
     const on = (id) => u.scope.includes(id);
     return `<section class="panel panel-pad">
-      <h3>Studies in this queue</h3><p class="tray-hint">Choose which journey and cue combinations feed your assignments.</p>
-      ${Object.entries(byProduct).map(([pid, list]) => {
-        const g = (s) => runById(s.groundedRuns[0]);
-        const saved = list.filter((s) => s.origin === "saved" && g(s).cfg.persona === "full_description");
-        const other = list.filter((s) => !saved.includes(s));
-        const journeys = Object.values(DATA.cycles).filter((c) => saved.some((s) => g(s).cfg.journey === c.id));
-        const cell = (c, detail) => { const s = saved.find((x) => g(x).cfg.journey === c.id && g(x).cfg.detail === detail); return s ? `<button class="scope-cell" data-action="scope" data-study="${esc(s.id)}" aria-pressed="${on(s.id)}" aria-label="${esc(c.short_title)}, ${detail} cue">${on(s.id) ? ICON.check : ""}</button>` : `<span class="faint">–</span>`; };
+      <h3>Studies in this queue</h3><p class="tray-hint">Showing ${esc(person ? person.name : "this persona")}. The grid is the full biography. Choose which products and journeys feed your assignments.</p>
+      ${PRODUCTS.filter((p) => !p.missing).map((product) => {
+        const list = byProduct[product.id] || [];
+        const g = (s) => studyGrounded(s);
+        const full = list.filter((s) => studyVariant(s) === "full_description");
+        const other = list.filter((s) => studyVariant(s) !== "full_description");
+        const journeys = Object.values(DATA.cycles);
+        const cell = (c, detail) => { const s = full.find((x) => g(x) && g(x).cfg.journey === c.id && g(x).cfg.detail === detail); return s ? `<button class="scope-cell" data-action="scope" data-study="${esc(s.id)}" aria-pressed="${on(s.id)}" aria-label="${esc(c.short_title)}, ${detail} cue">${on(s.id) ? ICON.check : ""}</button>` : `<span class="faint">–</span>`; };
         const nOn = list.filter((s) => on(s.id)).length;
         return `<div class="scope-block">
-          <div class="spread"><b class="small">${esc(productOf(pid).short)}</b><span class="row"><span class="tiny faint">${nOn}/${list.length} on</span><button class="btn ghost sm" data-action="scope-all" data-p="${pid}" data-v="1">All</button><button class="btn ghost sm" data-action="scope-all" data-p="${pid}" data-v="0">None</button></span></div>
+          <div class="spread"><b class="small">${esc(product.short)}</b><span class="row"><span class="tiny faint">${nOn}/${list.length} on</span><button class="btn ghost sm" data-action="scope-all" data-p="${product.id}" data-v="1">All</button><button class="btn ghost sm" data-action="scope-all" data-p="${product.id}" data-v="0">None</button></span></div>
           <table class="scope-table"><thead><tr><th>Journey</th><th>Brief</th><th>Detailed</th></tr></thead>
             <tbody>${journeys.map((c) => `<tr><td>${esc(c.short_title.replace(/^Cycle \d: /, ""))}</td><td>${cell(c, "brief")}</td><td>${cell(c, "detailed")}</td></tr>`).join("")}</tbody></table>
           ${other.length ? `<div class="row wrap" style="margin-top:8px">${other.map((s) => `<button class="chip wrapchip" data-action="scope" data-study="${esc(s.id)}" aria-pressed="${on(s.id)}">${esc(s.name)}</button>`).join("")}</div>` : ""}
@@ -268,25 +408,12 @@ const Evaluate = {
             <div class="spread"><h3>This interview setup</h3><span class="small faint">Fixed across Q1-Q7</span></div>
             <div class="row wrap" style="margin-top:8px">
               <span class="chip focus">${esc(productOf(run.cfg.product).short)}</span>
-              <span class="chip line">${esc(persona ? persona.variant : run.cfg.persona)}</span>
+              <span class="chip line">${esc(persona ? `${persona.name} · ${persona.variant}` : run.cfg.persona)}</span>
               <span class="chip ${run.cfg.arm === "grounded" ? "grnd" : "base"}">${run.cfg.arm === "grounded" ? "Grounded" : "Baseline"}</span>
               ${cyc ? `<span class="chip line">${esc(cycleName)}</span>` : ""}
               ${cyc ? `<span class="chip line">${esc(DETAIL[run.cfg.detail].name)} · ${esc(TIMING[run.cfg.timing].name.toLowerCase())}</span>` : ""}
             </div>
             <p class="tiny faint" style="margin-top:8px">What changes each question: the question text (and screen when present) plus the live state cue. The approved profile and product pack stay the same for this interview.</p>
-          </section>
-          <section class="panel panel-pad">
-            <div class="spread"><h3>Team evaluations on this response</h3><span class="small faint">${teamRows.length} reviewer${teamRows.length === 1 ? "" : "s"}</span></div>
-            ${teamRows.length ? `<div class="stack" style="margin-top:8px">${teamRows.map((x) => {
-              const mineTag = me && x.name === me ? " · you" : "";
-              const common = COMMON.map((c) => `${c.id}:${fmtScore(scoreVal(x.r, c.id))}`).join(" ");
-              const impl = IMPL.map((c) => `${c.id}:${fmtScore(scoreVal(x.r, c.id))}`).join(" ");
-              return `<div class="note focus small">
-                <div class="spread"><b>${esc(x.name)}${mineTag}</b><span class="faint">${stageLabel(x.st)}</span></div>
-                <div class="tiny" style="margin-top:4px"><b>Common:</b> ${esc(common)}</div>
-                <div class="tiny" style="margin-top:2px"><b>Implementation:</b> ${esc(impl)}</div>
-              </div>`;
-            }).join("")}</div>` : `<p class="tiny faint" style="margin-top:8px">No human reviewer has scored this response yet.</p>`}
           </section>
           <section class="panel qbox">
             <div class="qlabel">Question ${it.i + 1} of 7 · ${isScreen(it.q) ? "shown with a product screen" : "topic-only, no screen"}</div>
@@ -304,6 +431,20 @@ const Evaluate = {
               ${[["profile", "Approved profile"], ["history", `Earlier replies (${it.i})`], ["product", "Product facts"]].map(([k, l]) => `<button class="chip line" data-action="support" data-k="${k}" aria-pressed="${u.support === k}">${l}</button>`).join("")}
             </div>
             ${u.support ? `<div class="support-body">${this.support(it, u.support)}</div>` : `<p class="tiny faint" style="margin-top:8px">Open supporting material only when a criterion needs it.</p>`}
+          </section>
+          ${this.judgeComparison(u.item, it, teamRows)}
+          <section class="panel panel-pad">
+            <div class="spread"><h3>Team evaluations on this response</h3><span class="small faint">${teamRows.length} reviewer${teamRows.length === 1 ? "" : "s"}</span></div>
+            ${teamRows.length ? `<div class="stack" style="margin-top:8px">${teamRows.map((x) => {
+              const mineTag = me && x.name === me ? " · you" : "";
+              const common = COMMON.map((c) => `${c.id}:${fmtScore(scoreVal(x.r, c.id))}`).join(" ");
+              const impl = IMPL.map((c) => `${c.id}:${fmtScore(scoreVal(x.r, c.id))}`).join(" ");
+              return `<div class="note focus small">
+                <div class="spread"><b>${esc(x.name)}${mineTag}</b><span class="faint">${stageLabel(x.st)}</span></div>
+                <div class="tiny" style="margin-top:4px"><b>Common:</b> ${esc(common)}</div>
+                <div class="tiny" style="margin-top:2px"><b>Implementation:</b> ${esc(impl)}</div>
+              </div>`;
+            }).join("")}</div>` : `<p class="tiny faint" style="margin-top:8px">No human reviewer has scored this response yet.</p>`}
           </section>
         </div>
         <section class="panel scorecard" aria-label="Scorecard">
@@ -392,8 +533,25 @@ const Evaluate = {
     App.on("qview", (el) => { evalUi().qview = el.dataset.k; save(); });
     App.on("qprogress", (el) => { evalUi().progress = el.dataset.k; save(); });
     App.on("qgroup", (el) => { const u = evalUi(); u.open_groups = u.open_groups || {}; const k = el.dataset.k; u.open_groups[k] = u.open_groups[k] === false; save(); });
+    App.on("eval-person", (el) => {
+      const u = evalUi();
+      const next = el.dataset.person;
+      if (!catalogPeople().some((p) => p.id === next) || next === u.person) return;
+      const wanted = u.scope.map(studyById).filter(Boolean).map((s) => {
+        const g = studyGrounded(s);
+        return g ? { product: s.product, journey: g.cfg.journey, detail: g.cfg.detail, variant: studyVariant(s) } : null;
+      }).filter(Boolean);
+      u.person = next;
+      const matched = studiesForPerson(next).filter((s) => {
+        const g = studyGrounded(s);
+        return g && wanted.some((w) => w.product === s.product && w.journey === g.cfg.journey && w.detail === g.cfg.detail && w.variant === studyVariant(s));
+      });
+      u.scope = (matched.length ? matched : studiesForPerson(next).filter((s) => s.product === "subscription-management" && studyVariant(s) === "full_description")).map((s) => s.id);
+      u.view = "home";
+      save();
+    });
     App.on("scope-all", (el) => {
-      const u = evalUi(); const ids = Object.values(allStudies()).filter((s) => s.product === el.dataset.p && s.baselineRuns.length).map((s) => s.id);
+      const u = evalUi(); const ids = studiesForPerson(u.person).filter((s) => s.product === el.dataset.p).map((s) => s.id);
       u.scope = el.dataset.v === "1" ? Array.from(new Set([...u.scope, ...ids])) : u.scope.filter((x) => !ids.includes(x));
       save();
     });
@@ -408,6 +566,7 @@ const Evaluate = {
     App.on("open-crit", (el) => { const u = evalUi(); u.open = u.open === el.dataset.c ? null : el.dataset.c; save(); });
     App.on("support", (el) => { const u = evalUi(); u.support = u.support === el.dataset.k ? null : el.dataset.k; save(); });
     App.on("score", (el) => {
+      if (STORE.reviewer.lane === "llm") { toast("Switch to Human or Jev to score manually. Use LLM judge controls in the queue view."); return; }
       if (STORE.reviewer.lane === "human" && !STORE.reviewer.name.trim()) { toast("Add your name in the queue view first"); return; }
       const u = evalUi(); const rev = myReview(u.item, true); const c = el.dataset.c;
       if (!ALL_CRIT.some((criterion) => criterion.id === c) || criterionLocked(rev, c)) return;
@@ -456,7 +615,9 @@ const Evaluate = {
       if (it.run.cfg.arm !== "grounded") IMPL.forEach((c) => (rev.scores[c.id] = { v: "na", evidence: [], note: "Baseline" }));
       rev.implSubmittedAt = new Date().toISOString(); touch(rev); save();
     });
-    App.on("judge-run", () => { if (!connReady()) return connModal(() => runJudge()); runJudge(); });
+    App.on("rubric-run", (el) => { runRubricJudge(el.dataset.j, queueItems()); });
+    App.on("rubric-stop", (el) => { const st = RUBRIC_RUN[el.dataset.j]; if (st) st.stop = true; });
+    App.on("judge-summaries", () => { if (!connReady()) return connModal(() => runJudge(false, true)); runJudge(false, true); });
     App.on("judge-stop", () => { JUDGE.stop = true; });
     onDrop("evidence", (text, target) => {
       const u = evalUi(); if (!target || !ALL_CRIT.find((c) => c.id === target)) return;
@@ -534,19 +695,59 @@ function maybeSelChip(e) {
 }
 function hideSelChip() { $$(".sel-chip").forEach((c) => c.remove()); }
 
-const JUDGE = { running: false, done: 0, total: 0, stop: false, error: null };
-async function runJudge() {
+const JUDGE = { running: false, done: 0, total: 0, stop: false, error: null, last: "" };
+async function runJudge(forceAll = false, summariesOnly = false) {
+  if (JUDGE.running) return;
   const c = getConn(); const items = queueItems();
-  const ek = `llm:${c.deployment}`;
-  const todo = items.filter((id) => !(STORE.reviews[ek] && STORE.reviews[ek][id] && STORE.reviews[ek][id].implSubmittedAt));
-  Object.assign(JUDGE, { running: true, done: items.length - todo.length, total: items.length, stop: false, error: null });
+  const ek = judgeLaneKey(c);
+  const pending = items.filter((id) => !llmReviewComplete(id, ek));
+  const runIds = Array.from(new Set(items.map((id) => parseItem(id).runId)));
+  const missingSummaries = runIds.filter((runId) => !((STORE.judgeSummaries[ek] || {})[runId] || {}).text);
+  const todo = summariesOnly ? [] : (forceAll ? items.slice() : pending);
+  if (!items.length) {
+    JUDGE.last = "No queue items are selected. Turn on at least one study in the scope panel.";
+    App.render(); toast("No queue items to score");
+    return;
+  }
+  if (!todo.length && !missingSummaries.length) {
+    JUDGE.last = `Nothing to run. All ${items.length} queue items already have LLM scores in lane "${ek.replace(/^llm:/, "")}", and interview summaries already exist.`;
+    App.render(); toast("No pending items for this model lane");
+    return;
+  }
+  Object.assign(JUDGE, {
+    running: true,
+    done: forceAll || summariesOnly ? 0 : items.length - todo.length,
+    total: summariesOnly ? Math.max(1, missingSummaries.length) : items.length,
+    stop: false,
+    error: null,
+    last: summariesOnly
+      ? `Generating ${missingSummaries.length} missing interview summaries on lane "${ek.replace(/^llm:/, "")}"...`
+      : `Running ${todo.length} ${forceAll ? "(forced)" : "pending"} items on lane "${ek.replace(/^llm:/, "")}"...`,
+  });
   App.render();
   for (const id of todo) {
     if (JUDGE.stop) break;
-    try { await judgeItem(id, c.deployment); JUDGE.done++; }
+    try { await judgeItem(id, c); JUDGE.done++; }
     catch (err) { JUDGE.error = `Stopped at ${anonCode(id)}: ${err.message || err}`; break; }
     App.renderSoon();
   }
+  if (!JUDGE.stop && !JUDGE.error) {
+    const summaryOnlyMode = summariesOnly || (!todo.length && missingSummaries.length);
+    const summaryTargets = summaryOnlyMode ? missingSummaries : runIds;
+    for (const runId of summaryTargets) {
+      if (JUDGE.stop) break;
+      try { await judgeInterviewSummary(runId, c); }
+      catch (err) { JUDGE.error = `Summary failed at ${anonCode(runId + "#0").replace("Q1", "Interview")}: ${err.message || err}`; break; }
+      if (summaryOnlyMode) JUDGE.done++;
+      App.renderSoon();
+    }
+  }
   JUDGE.running = false; App.render();
-  if (!JUDGE.error) toast(JUDGE.stop ? "LLM judge stopped" : "LLM judge finished");
+  if (!JUDGE.error) {
+    JUDGE.last = JUDGE.stop
+      ? `Stopped manually. Completed ${JUDGE.done}/${JUDGE.total}.`
+      : `Finished. Completed ${JUDGE.done}/${JUDGE.total} on lane "${ek.replace(/^llm:/, "")}".`;
+    App.render();
+    toast(JUDGE.stop ? "LLM judge stopped" : "LLM judge finished (scores + interview summaries)");
+  } else { JUDGE.last = JUDGE.error; App.render(); }
 }
