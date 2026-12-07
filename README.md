@@ -2,6 +2,8 @@
 
 Behaviorally grounded synthetic user personas for early product-testing interviews.
 
+**For Adolfo and the Accenture team:** [Research handoff](docs/research-handoff.md) — study design, a worked finding, and how to trace each answer to its scores and evidence.
+
 A synthetic persona is usually built from a written biography alone, so it answers every
 interview question in the same even, slightly generic voice. This project gives the
 persona a **real human emotional journey** taken from a public video dataset (CMU-MOSEI)
